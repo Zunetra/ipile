@@ -1,0 +1,55 @@
+name: Bug report
+description: Something ipile did, or did not do, that it should have
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. The three outputs below answer most of
+        the questions that would otherwise come back to you.
+        **Check them for anything private before pasting**: doctor prints
+        your git email and key paths, never key contents.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you expected, and what you got instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: ipile version
+      description: Output of `ipile version`
+      placeholder: v1.0.2
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Ubuntu or Debian
+        - Fedora or RHEL
+        - Arch
+        - Alpine
+        - openSUSE
+        - macOS
+        - Windows (WSL)
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Installed with
+      options:
+        - curl installer
+        - Homebrew
+        - .deb
+        - From a clone
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of ipile doctor
+      render: text

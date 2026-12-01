@@ -51,12 +51,25 @@ chain_local() {
   exit 0
 }
 
+# _ipile_key_for <alias>. The private key a profile really uses: whatever
+# its Host block's IdentityFile names, so a key adopted under its own name
+# is found too. Falls back to the name ipile gives the keys it generates.
+# ssh -G resolves Include and Host * the way a real connection does; -F
+# because ssh reads the passwd home's config, not $HOME's.
+_ipile_key_for() {
+  local cfg="$HOME/.ssh/config" k=""
+  if [ -f "$cfg" ] && command -v ssh >/dev/null 2>&1 \
+    && awk -v w="$1" 'tolower($1) == "host" { for (i = 2; i <= NF; i++) if ($i == w) f = 1 } END { exit f ? 0 : 1 }' "$cfg"; then
+    k=$(ssh -G -F "$cfg" "$1" </dev/null 2>/dev/null | sed -n 's/^identityfile //p' | head -1 | sed "s|^~/|$HOME/|")
+  fi
+  [ -n "$k" ] && printf '%s' "$k" || printf '%s/.ssh/id_ed25519_%s' "$HOME" "${1#*-}"
+}
+
 set_identity() {
-  local alias_label name email key_pub
-  alias_label=$(echo "$1" | sed 's/github-//')
+  local name email key_pub
   name="$2"
   email="$3"
-  key_pub="$HOME/.ssh/id_ed25519_${alias_label}.pub"
+  key_pub="$(_ipile_key_for "$1").pub"
 
   git config --local user.name "$name"
   git config --local user.email "$email"
@@ -72,6 +85,14 @@ set_identity() {
 # Already have a local identity? Nothing to decide.
 LOCAL_NAME=$(git config --local user.name 2>/dev/null || true)
 [ -n "$LOCAL_NAME" ] && chain_local "$@"
+
+# An includeIf rule already chose the identity, by folder or by the
+# remote's alias. git applied a ~/.gitconfig-<alias> for this repo, so
+# there is nothing to decide and nothing to write.
+IDENTITY_ORIGIN=$(git config --show-origin --get user.email 2>/dev/null | cut -f1 || true)
+case "$IDENTITY_ORIGIN" in
+  *"/.gitconfig-"*) chain_local "$@" ;;
+esac
 
 # Try to auto-detect from the remote alias, e.g. github-personal:user/repo.git
 REMOTE_URL=$(git remote get-url origin 2>/dev/null || true)

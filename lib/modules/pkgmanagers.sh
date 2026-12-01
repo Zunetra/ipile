@@ -61,8 +61,11 @@ apply() {
 
   if [ "${IPILE_DRY_RUN:-0}" != "1" ]; then
     ui_ok "npm  $(npm -v 2>/dev/null)"
-    ui_ok "pnpm $(pnpm -v 2>/dev/null)"
-    ui_ok "yarn $(yarn -v 2>/dev/null)"
+    # From $HOME, as everywhere below: inside a project whose
+    # packageManager pins another version, corepack downloads that one
+    # first, which can take minutes and is not what is being asked.
+    ui_ok "pnpm $(cd "$HOME" && pnpm -v 2>/dev/null)"
+    ui_ok "yarn $(cd "$HOME" && yarn -v 2>/dev/null)"
   fi
   return 0
 }
@@ -76,13 +79,16 @@ verify() {
       return 1
     fi
   done
-  pnpm -v >/dev/null 2>&1 || {
-    ui_err "pnpm does not run."
-    return 1
-  }
-  yarn -v >/dev/null 2>&1 || {
-    ui_err "yarn does not run."
-    return 1
-  }
+  # Not run here. pnpm and yarn are corepack shims: their first run
+  # downloads the whole package manager, and verify is also what doctor
+  # calls, which must stay read only. Corepack having prepared a version
+  # is the check that downloads nothing.
+  local cache="${COREPACK_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/node/corepack}"
+  for bin in pnpm yarn; do
+    if ! ls -d "${cache}/v1/${bin}"/* >/dev/null 2>&1 && ! ls -d "${cache}/${bin}"/* >/dev/null 2>&1; then
+      ui_err "${bin} has not been prepared by corepack yet."
+      return 1
+    fi
+  done
   return 0
 }

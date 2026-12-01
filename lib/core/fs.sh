@@ -123,6 +123,118 @@ fs_has_marker() {
   [ -f "$file" ] && grep -qF "$marker" "$file" 2>/dev/null
 }
 
+# === Managed blocks
+#
+# Text ipile owns inside a file someone else also edits, such as an rc
+# file or ~/.gitconfig, fenced by two marker lines:
+#
+#   # >>> ipile <name> >>>
+#   ...
+#   # <<< ipile <name> <<<
+#
+# Appending once and never again, which is what fs_append_once does, means
+# a fix to that text never reaches anyone who already has it. A block can
+# be found, compared, replaced and removed, so it can.
+
+fs_block_begin() { printf '# >>> ipile %s >>>' "$1"; }
+fs_block_end() { printf '# <<< ipile %s <<<' "$1"; }
+
+fs_has_block() {
+  [ -f "$1" ] && grep -qxF "$(fs_block_begin "$2")" "$1" 2>/dev/null
+}
+
+# fs_block_get <file> <name>. The text between the markers, markers left
+# out. Nothing when there is no block.
+fs_block_get() {
+  [ -f "$1" ] || return 1
+  awk -v b="$(fs_block_begin "$2")" -v e="$(fs_block_end "$2")" '
+    $0 == e { inside = 0 }
+    inside { print }
+    $0 == b { inside = 1 }
+  ' "$1"
+}
+
+# fs_replace_block <file> <name> [mode], new contents on stdin. Replaces
+# the block in place, or appends it when the file has none. Returns 1 and
+# writes nothing when the block already holds exactly this text, so a
+# second run changes nothing and leaves no backup behind.
+fs_replace_block() {
+  local file="$1" name="$2" mode="${3:-644}"
+  local begin end new current before after
+  begin="$(fs_block_begin "$name")"
+  end="$(fs_block_end "$name")"
+  new="$(cat)"
+
+  if fs_has_block "$file" "$name"; then
+    current="$(fs_block_get "$file" "$name")"
+    [ "$current" = "$new" ] && return 1
+    # Read in full before writing: piping a file into a write of itself
+    # races the truncate and can empty it.
+    before="$(awk -v b="$begin" '$0 == b { exit } { print }' "$file")"
+    after="$(awk -v e="$end" 'found { print } $0 == e { found = 1 }' "$file")"
+    {
+      [ -n "$before" ] && printf '%s\n' "$before"
+      printf '%s\n%s\n%s\n' "$begin" "$new" "$end"
+      [ -n "$after" ] && printf '%s\n' "$after"
+    } | fs_write "$file" "$mode"
+    return 0
+  fi
+
+  local existing=""
+  [ -f "$file" ] && existing="$(cat "$file")"
+  {
+    [ -n "$existing" ] && printf '%s\n\n' "$existing"
+    printf '%s\n%s\n%s\n' "$begin" "$new" "$end"
+  } | fs_write "$file" "$mode"
+  return 0
+}
+
+# fs_remove_block <file> <name> [mode]. Deletes the block and its markers,
+# along with the blank line that separated it. Returns 1 when there was
+# none.
+fs_remove_block() {
+  local file="$1" name="$2" mode="${3:-644}" content
+  fs_has_block "$file" "$name" || return 1
+  # One line of lookbehind, so the blank line fs_replace_block wrote in
+  # front of the block goes with it.
+  content="$(awk -v b="$(fs_block_begin "$name")" -v e="$(fs_block_end "$name")" '
+    $0 == b { skip = 1; if (have && prev ~ /^[[:space:]]*$/) have = 0; next }
+    skip && $0 == e { skip = 0; next }
+    skip { next }
+    { if (have) print prev; prev = $0; have = 1 }
+    END { if (have) print prev }
+  ' "$file")"
+  printf '%s\n' "$content" | fs_write "$file" "$mode"
+}
+
+# fs_remove_exact <file> <text-file>. Removes one exact copy of a text
+# file's contents, plus the blank line written before it, from a file.
+# Used to retire text an older version appended without markers: only an
+# untouched copy matches, so anything a person edited is left alone.
+# Returns 1 when no exact copy is there.
+fs_remove_exact() {
+  local file="$1" needle="$2" content
+  [ -f "$file" ] && [ -f "$needle" ] || return 1
+  content="$(awk -v nf="$needle" '
+    BEGIN {
+      while ((getline line < nf) > 0) n = n line "\n"
+      close(nf)
+    }
+    { c = c $0 "\n" }
+    END {
+      i = index(c, "\n" n)
+      if (n == "" || i == 0) exit 1
+      printf "%s", substr(c, 1, i - 1) substr(c, i + 1 + length(n))
+    }
+  ' "$file")" || return 1
+  printf '%s\n' "$content" | fs_write "$file" "$(fs_mode_of "$file")"
+}
+
+# fs_mode_of <file>. Its permission bits, so a rewrite keeps them.
+fs_mode_of() {
+  stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null || printf '644'
+}
+
 # === Portability
 
 # sed -i is not portable between GNU and BSD.

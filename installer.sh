@@ -3,6 +3,23 @@
 # checked anything about the machine it landed on.
 set -eu
 
+# === Windows
+#
+# Git Bash, MSYS2 and Cygwin can run this file, but nothing it installs
+# works there: the modules expect a Linux or macOS package manager, paths
+# and ssh. Stop before downloading anything. PowerShell never reaches this
+# line, so the README carries the same message for that case.
+
+case "$(uname -s 2>/dev/null || true)" in
+  MINGW* | MSYS* | CYGWIN*)
+    echo "ipile runs on Linux and macOS. On Windows, install WSL first."
+    echo "In PowerShell, as Administrator:"
+    echo "  wsl --install"
+    echo "Then run this command inside the Ubuntu terminal."
+    exit 1
+    ;;
+esac
+
 BASE_URL="${IPILE_BASE_URL:-https://github.com/Zunetra/ipile/releases/latest/download}"
 INSTALL_DIR="$HOME/.ipile"
 BIN_DIR="$HOME/.local/bin"

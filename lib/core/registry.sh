@@ -21,7 +21,9 @@
 # behaviour can live and it is lib/core.
 
 # The canonical order. Dependencies run before dependents.
-IPILE_MODULES="system rust node pkgmanagers git-install git-identity git-accounts git-hooks git-globals dotfiles guard cleanup"
+# Your shell and editor setup lands before the toolchains, so nvm and
+# cargo write into a shell file that is already wired up.
+IPILE_MODULES="system git-install workspace config-files shell editor git-identity git-accounts git-hooks git-globals rust node pkgmanagers dotfiles guard cleanup"
 
 # The user asked to stop. A distinct code rather than an exit, so core
 # never decides how the program ends: the runner propagates it and the
@@ -132,7 +134,7 @@ registry_run_one() {
     echo ""
     if [ "$status" -eq 0 ]; then
       ui_menu choice "Skip, this is already done" "Run it again anyway" \
-        "Show me what it does" "!Quit, stop the whole run"
+        "Show me what it does" "!Quit, stop the whole run" || return "$REGISTRY_QUIT"
       case "$choice" in
         1)
           ui_skip "Skipped ${id}."
@@ -153,7 +155,7 @@ registry_run_one() {
       esac
     else
       ui_menu choice "Run it" "Skip it" "Show me what it does first" \
-        "!Quit, stop the whole run"
+        "!Quit, stop the whole run" || return "$REGISTRY_QUIT"
       case "$choice" in
         2)
           ui_skip "Skipped ${id}."

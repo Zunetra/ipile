@@ -1,0 +1,32 @@
+# Rendered by .github/workflows/release.yml into Zunetra/homebrew-tap.
+# Do not edit Formula/ipile.rb in the tap by hand; the next release
+# overwrites it. VERSION and SHA256 are filled in from the release.
+class Ipile < Formula
+  desc "Machine bootstrap and git completion"
+  homepage "https://github.com/Zunetra/ipile"
+  url "https://github.com/Zunetra/ipile/releases/download/@VERSION@/ipile.tar.gz"
+  version "@VERSION_NUMBER@"
+  sha256 "@SHA256@"
+  license "MIT"
+
+  depends_on "bash"
+  depends_on "git"
+
+  def install
+    libexec.install Dir["*"]
+    # Tells `ipile update` that Homebrew owns these files.
+    (libexec/".packaged").write "brew\n"
+    bin.install_symlink libexec/"bin/ipile"
+  end
+
+  def caveats
+    <<~EOS
+      ipile keeps its state, logs and backups in ~/.local/state/ipile.
+      Update with: brew upgrade ipile
+    EOS
+  end
+
+  test do
+    assert_equal "@VERSION@", shell_output("#{bin}/ipile version").strip
+  end
+end

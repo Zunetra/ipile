@@ -35,6 +35,9 @@ jobs:
           IPILE_BASE_URL: https://github.com/Zunetra/ipile/releases/latest/download
         run: bash build-and-install.sh
 
+      - name: Build the .deb
+        run: bash packaging/build-deb.sh
+
       - name: Upload release assets
         uses: softprops/action-gh-release@v3
         with:
@@ -43,3 +46,35 @@ jobs:
             SHA256SUMS
             version.txt
             installer.sh
+            ipile_*_all.deb
+
+      # Publishes the Homebrew formula to Zunetra/homebrew-tap. Needs a
+      # HOMEBREW_TAP_TOKEN secret: a fine-grained token with contents
+      # write on that one repository. Without it this step says so and
+      # does nothing, so a release never fails for want of the tap.
+      - name: Update the Homebrew tap
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "No HOMEBREW_TAP_TOKEN secret, so the Homebrew tap was not updated."
+            exit 0
+          fi
+          version="$GITHUB_REF_NAME"
+          sha="$(sha256sum ipile.tar.gz | awk '{print $1}')"
+          git clone --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/Zunetra/homebrew-tap.git" tap
+          mkdir -p tap/Formula
+          sed -e "s|@VERSION@|${version}|g" \
+            -e "s|@VERSION_NUMBER@|${version#v}|g" \
+            -e "s|@SHA256@|${sha}|g" \
+            packaging/homebrew/ipile.rb.tmpl >tap/Formula/ipile.rb
+          cd tap
+          git config user.name "ipile release"
+          git config user.email "noreply@github.com"
+          git add Formula/ipile.rb
+          if git diff --cached --quiet; then
+            echo "Formula already up to date."
+            exit 0
+          fi
+          git commit -m "ipile ${version}"
+          git push origin HEAD

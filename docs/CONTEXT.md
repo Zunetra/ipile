@@ -379,6 +379,12 @@ scanner and cleaner. The full incident writeup, performance numbers, and
 the reasoning behind every check live in `reference/README.md` and are
 not repeated here.
 
+The way these backdoors usually arrive is a fake recruiter: first a
+"verification" command that only tells the sender you will run what you
+are given, then a take-home repository whose build step carries the
+payload. `docs/security/fake-recruiter-beacon.md` takes a real first-stage
+command apart, with the red flags and what to do if one was run.
+
 **A finding is never cleaned automatically, not even under `--yes`.**
 `apply` runs the scan as part of the module like anything else, but
 cleaning is a separate confirm every time, because `--yes` means "don't

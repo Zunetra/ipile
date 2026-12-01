@@ -55,18 +55,37 @@ node_load_nvm() {
   fi
 }
 
+# node_shellfile. nvm for every new shell, in both zsh and bash, through
+# ipile's shell file rather than lines in the rc files.
+node_shellfile() {
+  printf '%s\n' 'export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"' \
+    '[ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"' \
+    | shellfile_set zsh node >/dev/null || true
+  # nvm's completion script is bash only and errors under zsh.
+  printf '%s\n' 'export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"' \
+    '[ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"' \
+    '[ -s "$NVM_DIR/bash_completion" ] && . "$NVM_DIR/bash_completion"' \
+    | shellfile_set bash node >/dev/null || true
+  shellfile_path_block
+  shellfile_hook_all >/dev/null 2>&1 || true
+}
+
 apply() {
   if [ -s "${NVM_HOME}/nvm.sh" ]; then
     ui_info "nvm is already installed at ${NVM_HOME}."
   else
     ui_info "Downloading and running the nvm ${NVM_VERSION} install script."
-    run sh -c "curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/${NVM_VERSION}/install.sh | bash" \
+    # PROFILE=/dev/null stops the installer appending to .bashrc and
+    # .zshrc. Those may be links into a config repo, and nvm's lines would
+    # land in its commits. ipile's own shell file loads nvm instead.
+    run sh -c "curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/${NVM_VERSION}/install.sh | PROFILE=/dev/null bash" \
       || {
         ui_err "The nvm installer failed."
         return 1
       }
   fi
 
+  node_shellfile
   node_load_nvm
 
   if ! command -v nvm >/dev/null 2>&1; then

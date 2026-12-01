@@ -1,0 +1,29 @@
+name: Feature request
+description: Something ipile could set up, check or fix
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What do you do by hand today that ipile could do, or what went wrong that it could have caught?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you would like
+      description: Rough is fine. A command you wish existed is a great answer.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Git accounts and keys
+        - Hooks and shell helpers
+        - Toolchains (Node, Rust, package managers)
+        - System packages
+        - Editor and shell config
+        - Guard or cleanup
+        - Install, update, uninstall
+        - Something new

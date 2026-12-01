@@ -155,7 +155,7 @@ cleanup_ask_mode() {
   else
     local choice
     echo ""
-    ui_menu choice "Run it myself, whenever I ask" "Run it automatically, on a schedule"
+    ui_menu choice "Run it myself, whenever I ask" "Run it automatically, on a schedule" || return 1
     case "$choice" in
       2) __mode="auto" ;;
       *) __mode="manual" ;;

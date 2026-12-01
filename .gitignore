@@ -459,6 +459,7 @@ var/
 # Release artifacts. build-and-install.sh produces these locally; the
 # release workflow is what publishes them, not the repo tree.
 /ipile.tar.gz
+/ipile_*_all.deb
 /SHA256SUMS
 
 # === Ignored File Paths

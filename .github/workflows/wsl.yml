@@ -1,0 +1,70 @@
+name: WSL
+
+# ipile's answer for Windows is WSL, so WSL gets tested rather than
+# assumed. A separate workflow because Windows runners are slow: it runs on
+# main, weekly, and on demand, never blocking a pull request.
+#
+# Needs Vampire/setup-wsl@* in the repository's allowed actions. A plain
+# `wsl --install` asks for a reboot, which a hosted runner cannot do.
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wsl:
+    runs-on: windows-latest
+    steps:
+      # Checkout on Windows converts line endings to CRLF, and a bash
+      # script with CRLF fails on its first line.
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Ubuntu in WSL
+        uses: Vampire/setup-wsl@v7
+        with:
+          distribution: Ubuntu-24.04
+          additional-packages: git curl openssh-client ca-certificates zsh
+
+      # Copied into the Linux file system first: on /mnt/d permissions and
+      # symlinks behave like Windows, not like the machines ipile targets.
+      - name: Test inside WSL
+        shell: wsl-bash {0}
+        run: |
+          set -eu
+          cp -r "$(pwd)" "$HOME/ipile"
+          cd "$HOME/ipile"
+          echo "WSL_DISTRO_NAME=${WSL_DISTRO_NAME:-unset}"
+          bash -n bin/ipile lib/*.sh lib/core/*.sh lib/modules/*.sh
+
+          for t in symlink helpers ident profiles uninstall doctor package; do
+            echo "::group::${t}"
+            bash "scripts/${t}-check.sh"
+            echo "::endgroup::"
+          done
+
+      - name: Install smoke test inside WSL
+        shell: wsl-bash {0}
+        run: |
+          set -eu
+          cd "$HOME/ipile"
+          sandbox="$(mktemp -d)"
+          rel="$(mktemp -d)"
+          export HOME="$sandbox" XDG_CONFIG_HOME="$sandbox/.config" XDG_STATE_HOME="$sandbox/.local/state"
+          export GIT_CONFIG_GLOBAL="$sandbox/.gitconfig" GIT_CONFIG_NOSYSTEM=1
+          IPILE_BASE_URL="file://${rel}" bash build-and-install.sh
+          cp ipile.tar.gz SHA256SUMS version.txt installer.sh "$rel/"
+          export IPILE_BASE_URL="file://${rel}"
+          sh installer.sh
+          test "$("$sandbox/.local/bin/ipile" version)" = "$(cat version.txt)"
+          "$sandbox/.local/bin/ipile" doctor | tee doctor.out
+          grep -q "WSL" doctor.out

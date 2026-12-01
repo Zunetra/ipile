@@ -25,6 +25,17 @@ IPILE_NODE_VERSION="24"
 # happens to hold.
 IPILE_NVM_VERSION="v0.40.8"
 
+# === Neovim
+#
+# From the official release rather than the distro: Ubuntu's neovim is
+# years behind what LazyVim needs. Pinned with GitHub's own SHA256 for
+# each archive, checked before anything is unpacked.
+IPILE_NVIM_VERSION="v0.12.6"
+IPILE_NVIM_SHA256_LINUX_X86_64="474430d53e6264f6d6dd18db42d6dc9df3a1b56ca9e88a325bbf860e1a811d87"
+IPILE_NVIM_SHA256_LINUX_ARM64="8f1f64a0bdb97247034038c3823c6cbad5bdf9ecd5751b85494b71c3ee04c815"
+IPILE_NVIM_SHA256_MACOS_X86_64="481424f1dbc85f637d57e47d27d042aa9c883e5a4fe9ee64fc4ee9573b221998"
+IPILE_NVIM_SHA256_MACOS_ARM64="1dbd148222b051ba6c307c4d17a318ed083df018a4f6a5a0ce46955ffc9ab87b"
+
 # === Corepack shims
 #
 # Not hard pins. Corepack activates these once, and the packageManager
@@ -46,3 +57,5 @@ IPILE_RUST_TOOLCHAIN="stable"
 export IPILE_NODE_VERSION IPILE_NVM_VERSION
 export IPILE_PNPM_VERSION IPILE_YARN_VERSION
 export IPILE_RUST_TOOLCHAIN
+export IPILE_NVIM_VERSION IPILE_NVIM_SHA256_LINUX_X86_64 IPILE_NVIM_SHA256_LINUX_ARM64
+export IPILE_NVIM_SHA256_MACOS_X86_64 IPILE_NVIM_SHA256_MACOS_ARM64

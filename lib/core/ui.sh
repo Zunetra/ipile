@@ -145,6 +145,21 @@ ui_pause() {
   echo ""
 }
 
+# ui_ask_optional <prompt> <varname>. Like ui_ask, but an empty answer
+# is a valid one, meaning "skip". Under --yes it is always empty.
+ui_ask_optional() {
+  local prompt="$1"
+  local varname="$2"
+  local __ui_value=""
+  if [ "${IPILE_ASSUME_YES:-0}" != "1" ]; then
+    read -r -p "$(echo -e "  ${YELLOW}${prompt}${NC} ${DIM}[skip]${NC} ")" __ui_value || {
+      ui_err "Input ended while waiting for: ${prompt}"
+      return 1
+    }
+  fi
+  eval "${varname}=\"\${__ui_value}\""
+}
+
 # ui_ask <prompt> <default> <varname>. Empty default means required.
 ui_ask() {
   local prompt="$1"
@@ -352,7 +367,10 @@ ui_ask_int() {
   fi
 
   while true; do
-    read -r -p "$(echo -e "  ${YELLOW}${prompt}${NC} ${DIM}[${default}]${NC} ")" __ui_value
+    read -r -p "$(echo -e "  ${YELLOW}${prompt}${NC} ${DIM}[${default}]${NC} ")" __ui_value || {
+      ui_err "Input ended while waiting for: ${prompt}"
+      return 1
+    }
     __ui_value="${__ui_value:-$default}"
     case "$__ui_value" in
       '' | *[!0-9]*) echo -e "  ${DIM}Enter 0 or a positive whole number.${NC}" ;;
@@ -389,7 +407,13 @@ ui_menu() {
   fi
 
   while true; do
-    read -r -p "$(echo -e "  ${DIM}Choose [1-${count}]:${NC} ")" __ui_choice
+    # EOF is not a wrong answer. Without this a closed stdin re-prompts
+    # forever; with it the caller gets a non-zero exit and stops.
+    read -r -p "$(echo -e "  ${DIM}Choose [1-${count}]:${NC} ")" __ui_choice || {
+      ui_err "Input ended before a choice was made."
+      eval "${varname}=''"
+      return 1
+    }
     case "$__ui_choice" in
       '' | *[!0-9]*) ;;
       *) if [ "$__ui_choice" -ge 1 ] && [ "$__ui_choice" -le "$count" ]; then break; fi ;;
@@ -407,7 +431,10 @@ ui_type_word() {
   [ "${IPILE_ASSUME_YES:-0}" = "1" ] && return 0
   local input=""
   while true; do
-    read -r -p "$(echo -e "  ${YELLOW}${prompt}${NC} ")" input
+    read -r -p "$(echo -e "  ${YELLOW}${prompt}${NC} ")" input || {
+      ui_err "Input ended while waiting for: ${prompt}"
+      return 1
+    }
     input="$(printf '%s' "$input" | tr '[:upper:]' '[:lower:]')"
     [ "$input" = "$word" ] && break
     echo -e "  ${DIM}Type the word ${word} and press Enter.${NC}"

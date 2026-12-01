@@ -155,3 +155,15 @@ os_ensure_brew() {
   run /bin/bash -c \
     "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 }
+
+# os_login_shell. The shell that starts when you log in, which is not
+# $SHELL: that only changes in sessions started after chsh.
+os_login_shell() {
+  local user="${USER:-$(id -un)}" sh=""
+  if command -v getent >/dev/null 2>&1; then
+    sh="$(getent passwd "$user" | cut -d: -f7)"
+  elif command -v dscl >/dev/null 2>&1; then
+    sh="$(dscl . -read "/Users/${user}" UserShell 2>/dev/null | awk '{print $2}')"
+  fi
+  printf '%s' "${sh:-${SHELL:-}}"
+}

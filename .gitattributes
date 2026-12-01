@@ -1,0 +1,7 @@
+# Shell scripts break on their first line with CRLF endings. Keep every
+# text file LF, including on a Windows checkout that would convert them.
+* text=auto eol=lf
+*.gif binary
+*.png binary
+*.deb binary
+*.tar.gz binary

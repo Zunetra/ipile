@@ -8,9 +8,8 @@ MODULE_NEEDS="git-install"
 
 GIT_HOOKS_DIR="${HOME}/.git-hooks"
 
-# Shell helpers, as "file:marker" pairs. gitidentity is first because it
-# holds the functions the other two call.
-GIT_SHELL_HELPERS="gitidentity:_ipile_identities_file() gclone:gclone() gremote:gremote() gitprofile:gitprofile()"
+# The shell helpers themselves are managed by lib/core/helpers.sh, which
+# update and uninstall share.
 
 # The hook types that get a bare passthrough. core.hooksPath is global:
 # once it is set git stops reading .git/hooks at all, so every type we do
@@ -70,27 +69,15 @@ detect() {
     [ -x "${GIT_HOOKS_DIR}/${name}" ] && have=$((have + 1))
   done
 
-  # The helpers count as present once any rc file has them.
-  total=$((total + 2))
+  # The helpers count once every rc file holds the current block. An old
+  # copy, or a block from an older ipile, counts as not yet done.
+  local rcs_total=0 rcs_current=0
   for rc in $(fs_shell_rcs 2>/dev/null); do
-    fs_has_marker "$rc" "gclone()" && {
-      have=$((have + 1))
-      break
-    }
+    rcs_total=$((rcs_total + 1))
+    [ "$(helpers_status "$rc")" = "current" ] && rcs_current=$((rcs_current + 1))
   done
   total=$((total + 1))
-  for rc in $(fs_shell_rcs 2>/dev/null); do
-    fs_has_marker "$rc" "gremote()" && {
-      have=$((have + 1))
-      break
-    }
-  done
-  for rc in $(fs_shell_rcs 2>/dev/null); do
-    fs_has_marker "$rc" "gitprofile()" && {
-      have=$((have + 1))
-      break
-    }
-  done
+  [ "$rcs_total" -gt 0 ] && [ "$rcs_current" -eq "$rcs_total" ] && have=$((have + 1))
 
   [ "$have" -eq 0 ] && return 1
   [ "$have" -eq "$total" ] && return 0
@@ -157,21 +144,12 @@ EOF
     return 0
   fi
 
-  local helper file marker
   for rc in $(fs_shell_rcs); do
-    added=0
-    for helper in $GIT_SHELL_HELPERS; do
-      file="${helper%%:*}"
-      marker="${helper#*:}"
-      if {
-        printf '\n'
-        cat "${IPILE_LIB}/assets/shell/${file}.sh"
-      } | fs_append_once "$rc" "$marker"; then
-        ui_ok "${marker} added to ${rc}"
-        added=1
-      fi
-    done
-    [ "$added" -eq 0 ] && ui_info "${rc} already has every helper."
+    if helpers_install "$rc"; then
+      ui_ok "Shell helpers written to ${rc}"
+    else
+      ui_info "${rc} already has the current helpers."
+    fi
   done
 
   ui_info "Open a new shell, or source your rc file, to use them."
@@ -196,14 +174,10 @@ verify() {
   local found=1
   local rc
   for rc in $(fs_shell_rcs 2>/dev/null); do
-    if fs_has_marker "$rc" "gclone()" && fs_has_marker "$rc" "gremote()" \
-      && fs_has_marker "$rc" "gitprofile()" && fs_has_marker "$rc" "_ipile_identities_file()"; then
-      found=0
-      break
-    fi
+    [ "$(helpers_status "$rc")" = "current" ] && found=0
   done
   if [ "$found" -ne 0 ]; then
-    ui_warn "The shell helpers are not in any rc file yet."
+    ui_warn "The shell helpers are not in any rc file yet, or are out of date."
     return 1
   fi
   return 0

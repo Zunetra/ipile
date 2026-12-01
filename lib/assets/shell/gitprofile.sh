@@ -41,7 +41,7 @@ gitprofile() {
     git config --local user.name "$u_name"
     git config --local user.email "$u_email"
 
-    u_key="$HOME/.ssh/id_ed25519_$(printf '%s' "$want" | sed 's/^[a-z0-9]*-//').pub"
+    u_key="$(_ipile_key_for "$want").pub"
     if [ -f "$u_key" ]; then
       git config --local gpg.format ssh
       git config --local user.signingkey "$u_key"

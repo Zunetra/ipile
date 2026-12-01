@@ -9,7 +9,7 @@ gclone() {
 
   local IDENTITIES_FILE="$HOME/.gitidentities"
   if [ ! -f "$IDENTITIES_FILE" ]; then
-    echo "No identities found. Run git-multiple-accounts.sh first."
+    echo "No identities found. Run: ipile git accounts"
     return 1
   fi
 

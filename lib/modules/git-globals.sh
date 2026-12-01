@@ -4,7 +4,7 @@
 
 MODULE_TITLE="Git Globals"
 MODULE_EMOJI="⚙️"
-MODULE_DESC="Git config and 11 aliases"
+MODULE_DESC="Git config, your editor, and 22 aliases"
 MODULE_NEEDS="git-install"
 
 # === Version gate
@@ -32,13 +32,54 @@ git_globals_atleast() {
 # One key/value pair per line, key and value separated by the first tab.
 # A tab is used because several values contain spaces and bash 3.2 has no
 # associative arrays.
+# The preset: "recommended" (the default) or "minimal", which is exactly
+# what ipile set before presets existed. Kept in state so detect and
+# verify check against the one that was chosen.
+git_globals_preset() {
+  local p
+  p="$(state_get git_globals_preset 2>/dev/null || true)"
+  printf '%s' "${p:-recommended}"
+}
+
+# git_globals_editor. The editor chosen, or the one already set, or the
+# best one installed.
+git_globals_editor() {
+  local e
+  e="$(state_get git_editor 2>/dev/null || true)"
+  [ -n "$e" ] || e="$(git config --global --get core.editor 2>/dev/null || true)"
+  if [ -z "$e" ]; then
+    if command -v code >/dev/null 2>&1; then
+      e="code --wait"
+    elif command -v nvim >/dev/null 2>&1; then
+      e="nvim"
+    else
+      e="vim"
+    fi
+  fi
+  printf '%s' "$e"
+}
+
 git_globals_pairs() {
+  printf '%s\n' "core.editor	$(git_globals_editor)"
+  if [ "$(git_globals_preset)" = "recommended" ]; then
+    # pull replays your commits on top of what arrived, instead of a merge
+    # commit for every pull.
+    printf '%s\n' \
+      "pull.rebase	true" \
+      "rebase.autosquash	true" \
+      "commit.cleanup	scissors" \
+      "diff.renames	copies" \
+      "status.showUntrackedFiles	all" \
+      "core.untrackedCache	true" \
+      "fetch.writeCommitGraph	true" \
+      "gc.writeCommitGraph	true"
+  else
+    printf '%s\n' "pull.rebase	false"
+  fi
   printf '%s\n' \
     "init.defaultBranch	main" \
-    "core.editor	code --wait" \
     "core.autocrlf	false" \
     "core.safecrlf	warn" \
-    "pull.rebase	false" \
     "rebase.autoStash	true" \
     "merge.autoStash	true" \
     "push.default	current" \
@@ -104,6 +145,63 @@ git_globals_aliases() {
     "alias.unwip	reset HEAD~1 --mixed" \
     "alias.aliases	config --get-regexp ^alias\\." \
     "alias.whoami	!git config user.name && git config user.email"
+
+  # Added with presets. pushf exists so nobody needs a plain --force: it
+  # refuses to overwrite commits you have not fetched yet. A quoted
+  # heredoc, because these contain $ and must reach git as written.
+  cat <<'ALIASES'
+alias.sync	!git fetch --all --prune && git rebase --autostash @{u}
+alias.fixup	commit --fixup
+alias.amend	commit --amend --no-edit
+alias.pushf	push --force-with-lease
+alias.recent	for-each-ref --sort=-committerdate --count=15 --format=%(committerdate:relative)%09%(refname:short) refs/heads/
+alias.gone	!git for-each-ref --format='%(refname:short) %(upstream:track)' refs/heads | awk '$2 == "[gone]" {print $1}'
+alias.prune-gone	!b="$(git gone)"; if [ -n "$b" ]; then printf '%s\n' $b | xargs -p -n1 git branch -D; else echo 'Nothing to prune.'; fi
+alias.last	log -1 --stat
+alias.contributors	shortlog -sne
+alias.root	rev-parse --show-toplevel
+alias.code	!e="$(git config core.editor)"; ${e%% --wait} "$(git rev-parse --show-toplevel)"
+ALIASES
+}
+
+# git_globals_from_repo <key>. True when your config repo's git config
+# sets this key; that value is kept, and applies through the include.
+git_globals_from_repo() {
+  command -v cf_configured >/dev/null 2>&1 && cf_configured || return 1
+  git config --includes --global --show-origin --get "$1" 2>/dev/null \
+    | cut -f1 | grep -qF "$(cf_src)"
+}
+
+# git_globals_choose. The preset and the editor, asked once per run.
+git_globals_choose() {
+  local choice editors e label
+  if [ "${IPILE_ASSUME_YES:-0}" != "1" ]; then
+    echo ""
+    echo -e "  ${BOLD}Which git settings?${NC}"
+    echo ""
+    ui_menu choice \
+      "Recommended: also rebase on pull, autosquash fixups, faster status and log" \
+      "Minimal: exactly what ipile set before, git pull keeps making merge commits" || return 1
+    if [ "$choice" = "1" ]; then state_set git_globals_preset recommended; else state_set git_globals_preset minimal; fi
+
+    editors=""
+    for e in "code --wait" nvim vim nano; do
+      command -v "${e%% *}" >/dev/null 2>&1 && editors="${editors}${e}|"
+    done
+    if [ -n "$editors" ]; then
+      echo ""
+      echo -e "  ${BOLD}Which editor should git open for commit messages?${NC}"
+      echo ""
+      local opts=()
+      while IFS= read -r label; do
+        [ -n "$label" ] && opts+=("$label")
+      done <<EOF
+$(printf '%s' "$editors" | tr '|' '\n')
+EOF
+      ui_menu choice "${opts[@]}" || return 1
+      state_set git_editor "${opts[$((choice - 1))]}"
+    fi
+  fi
 }
 
 # === Contract
@@ -164,18 +262,29 @@ apply() {
     git_globals_aliases
   )"
 
-  ui_info "Applying git globals and aliases."
+  git_globals_choose || return 1
+  all="$(
+    git_globals_pairs
+    git_globals_aliases
+  )"
+  ui_info "Applying the $(git_globals_preset) git settings and aliases."
 
+  local kept=""
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     key="${line%%	*}"
     value="${line#*	}"
+    if git_globals_from_repo "$key"; then
+      kept="${kept} ${key}"
+      continue
+    fi
     run git config --global "$key" "$value" || return 1
   done <<EOF
 $all
 EOF
 
-  ui_ok "Git globals, colours and 11 aliases applied."
+  [ -n "$kept" ] && ui_info "Kept from your config repo:${kept}"
+  ui_ok "Git settings, editor ($(git_globals_editor)) and 22 aliases applied."
   return 0
 }
 
@@ -192,6 +301,7 @@ verify() {
     [ -n "$line" ] || continue
     key="${line%%	*}"
     value="${line#*	}"
+    git_globals_from_repo "$key" && continue
     current="$(git config --global --get "$key" 2>/dev/null)"
     [ "$current" = "$value" ] || missing="${missing} ${key}"
   done <<EOF

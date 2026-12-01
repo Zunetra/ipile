@@ -53,13 +53,18 @@ apply() {
     run rustup update "${IPILE_RUST_TOOLCHAIN}" || ui_warn "Toolchain update reported a problem."
   else
     ui_info "Downloading and running the rustup installer."
-    run sh -c "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y" \
+    # --no-modify-path keeps rustup out of the rc files, which may be
+    # links into a config repo. ipile's shell file loads cargo instead.
+    run sh -c "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path" \
       || {
         ui_err "The rustup installer failed."
         return 1
       }
   fi
 
+  printf '%s\n' '[ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"' \
+    | shellfile_set both rust >/dev/null || true
+  shellfile_hook_all >/dev/null 2>&1 || true
   rust_load_env
 
   if ! command -v rustup >/dev/null 2>&1; then

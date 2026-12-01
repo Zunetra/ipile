@@ -90,3 +90,17 @@ _ipile_alias_url() {
     printf '%s' "$url"
   fi
 }
+
+# _ipile_key_for <alias>. The private key a profile really uses: whatever
+# its Host block's IdentityFile names, so a key adopted under its own name
+# is found too. Falls back to the name ipile gives the keys it generates.
+# ssh -G resolves Include and Host * the way a real connection does; -F
+# because ssh reads the passwd home's config, not $HOME's.
+_ipile_key_for() {
+  local cfg="$HOME/.ssh/config" k=""
+  if [ -f "$cfg" ] && command -v ssh >/dev/null 2>&1 \
+    && awk -v w="$1" 'tolower($1) == "host" { for (i = 2; i <= NF; i++) if ($i == w) f = 1 } END { exit f ? 0 : 1 }' "$cfg"; then
+    k=$(ssh -G -F "$cfg" "$1" </dev/null 2>/dev/null | sed -n 's/^identityfile //p' | head -1 | sed "s|^~/|$HOME/|")
+  fi
+  [ -n "$k" ] && printf '%s' "$k" || printf '%s/.ssh/id_ed25519_%s' "$HOME" "${1#*-}"
+}

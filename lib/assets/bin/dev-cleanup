@@ -4,21 +4,53 @@
 
 set -uo pipefail
 
-DAYS=30
+DAYS=14
 DRY_RUN=1
 DO_AGENTS=0
 DO_TARGETS=0
 DO_MODULES=0
+DO_BUILDS=0
 DO_CACHES=0
 DO_TMP=0
+DO_TRASH=0
+DO_DOCKER=0
+DO_SYSTEM=0
+DO_HOME=0
+DO_RESTORE=0
 ANY=0
 
 PROJECTS="$HOME/Projects"
 
 # Paths never touched, matched as substrings against candidate dirs.
+# The XDG entries hold relocated tool config/state (see ~/.config/shell/env);
+# losing them sends npm, git and friends back to writing dotfiles into $HOME.
 SKIP_PATTERNS=(
-  "/Projects/Drips/SwiftRemit"
+  "/.config/git"
+  "/.config/npm"
+  "/.config/wget"
+  "/.config/shell"
+  "/.local/state/"
 )
+
+# Your own never-touch paths, added to the list above:
+#   ~/.config/ipile/profiles     [cleanup] skip = /Projects/client/keep-me
+#   DEV_CLEANUP_SKIP             colon separated, for a one-off run
+PROFILES_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/ipile/profiles"
+if [ -f "$PROFILES_FILE" ] && command -v git >/dev/null 2>&1; then
+  while IFS= read -r pat; do
+    [ -n "$pat" ] && SKIP_PATTERNS+=("$pat")
+  done <<EOF
+$(git config -f "$PROFILES_FILE" --get-all cleanup.skip 2>/dev/null || true)
+EOF
+fi
+if [ -n "${DEV_CLEANUP_SKIP:-}" ]; then
+  _old_ifs="$IFS"
+  IFS=':'
+  for pat in $DEV_CLEANUP_SKIP; do
+    [ -n "$pat" ] && SKIP_PATTERNS+=("$pat")
+  done
+  IFS="$_old_ifs"
+fi
 
 TOTAL_BYTES=0
 
@@ -32,12 +64,30 @@ Categories (pick one or more, or --all):
   --agents     AI agent session/history data (Claude, Cursor, Gemini, Copilot, Zed)
   --targets    Rust/Scarb target/ dirs under ~/Projects
   --modules    node_modules under ~/Projects
-  --caches     npm / pnpm / yarn / tool caches (never cargo or rustup)
+  --builds     JS/frontend build output under ~/Projects: dist, .next, .nuxt,
+               .output, .turbo, coverage (never node_modules or source)
+  --caches     npm / pnpm / yarn / tool caches, plus each project's Nx cache
+               (.nx/cache, .nx/workspace-data) - never cargo or rustup
   --tmp        Stale .bash_history-*.tmp and .claude.json.tmp.* files
-  --all        All of the above
+  --trash      Desktop trash (~/.local/share/Trash) older than the threshold
+  --all        All of the above (not --restore, --docker or --system)
+
+Opt-in only (need sudo and/or touch state outside $HOME, never in --all):
+  --docker     Unused Docker images and build cache (never running
+               containers or volumes - postgres/redis data is untouched)
+  --system     journalctl --vacuum-size and apt-get clean (sudo)
+  --home       Orphaned snap data anywhere under $HOME: snap/<name> dirs
+               outside ~/snap, and ~/snap/<name> for uninstalled snaps
+
+Maintenance:
+  --restore    Recreate the XDG config/state/cache dirs a sweep emptied and
+               re-point a plain-text git credential store at
+               ~/.config/git/credentials (other helpers are left alone), so tools stop
+               scattering dotfiles into $HOME. Safe to run any time; honours
+               --yes the same way (dry run without it).
 
 Options:
-  --days N     Age threshold in days (default: 30)
+  --days N     Age threshold in days (default: 14)
   --path DIR   Walk DIR instead of ~/Projects
   --yes        Actually delete. Without this, nothing is removed.
   -h, --help   Show this help
@@ -120,6 +170,42 @@ sweep_old() {
   return 0
 }
 
+# Snap user data always has common/ or a current symlink; a project's
+# snap/snapcraft.yaml packaging dir never does.
+is_snap_data() {
+  [ -d "$1/common" ] || [ -L "$1/current" ]
+}
+
+# Empty the desktop trash (XDG trash spec), only entries older than $DAYS.
+# rm -rf never goes through here - it deletes for real, no trash involved.
+# This only clears what GUI file managers (Nautilus etc.) send to trash.
+empty_trash() {
+  local trash="${XDG_DATA_HOME:-$HOME/.local/share}/Trash"
+  local info_dir="$trash/info" files_dir="$trash/files"
+  [ -d "$info_dir" ] || return 0
+  skipped "$trash" && return 0
+  local bytes=0 count=0 info name target
+  while IFS= read -r -d '' info; do
+    name=$(basename "$info" .trashinfo)
+    target="$files_dir/$name"
+    local b
+    b=$(dir_bytes "$target")
+    bytes=$((bytes + b))
+    count=$((count + 1))
+    if [ "$DRY_RUN" -eq 0 ]; then
+      rm -rf -- "$target"
+      rm -f -- "$info"
+    fi
+  done < <(find "$info_dir" -maxdepth 1 -name '*.trashinfo' -mtime +"$DAYS" -print0 2>/dev/null)
+  if [ "$count" -gt 0 ]; then
+    printf '  %-8s %s (%d items older than %dd)\n' "$(human "$bytes")" "$trash" "$count" "$DAYS"
+    TOTAL_BYTES=$((TOTAL_BYTES + bytes))
+  else
+    echo "  none found"
+  fi
+  return 0
+}
+
 # === Argument parsing
 
 while [ $# -gt 0 ]; do
@@ -136,6 +222,10 @@ while [ $# -gt 0 ]; do
     DO_MODULES=1
     ANY=1
     ;;
+  --builds)
+    DO_BUILDS=1
+    ANY=1
+    ;;
   --caches)
     DO_CACHES=1
     ANY=1
@@ -144,12 +234,34 @@ while [ $# -gt 0 ]; do
     DO_TMP=1
     ANY=1
     ;;
+  --trash)
+    DO_TRASH=1
+    ANY=1
+    ;;
+  --docker)
+    DO_DOCKER=1
+    ANY=1
+    ;;
+  --system)
+    DO_SYSTEM=1
+    ANY=1
+    ;;
+  --home)
+    DO_HOME=1
+    ANY=1
+    ;;
+  --restore)
+    DO_RESTORE=1
+    ANY=1
+    ;;
   --all)
     DO_AGENTS=1
     DO_TARGETS=1
     DO_MODULES=1
+    DO_BUILDS=1
     DO_CACHES=1
     DO_TMP=1
+    DO_TRASH=1
     ANY=1
     ;;
   --days)
@@ -233,28 +345,49 @@ if [ "$DO_MODULES" -eq 1 ]; then
   done < <(find "$PROJECTS" -type d -name node_modules -prune -mtime +"$DAYS" 2>/dev/null)
 fi
 
+# === JS/frontend build output
+
+if [ "$DO_BUILDS" -eq 1 ]; then
+  section "Build output untouched for ${DAYS}d: dist, .next, .nuxt, .output, .turbo, coverage"
+  while IFS= read -r d; do
+    case "$d" in */node_modules/*) continue ;; esac
+    drop_dir "$d" "(rebuild with the app's own build/dev command)"
+  done < <(find "$PROJECTS" -type d \( -name node_modules -o -name .git \) -prune -o \
+    -type d \( -name dist -o -name .next -o -name .nuxt -o -name .output -o -name .turbo -o -name coverage \) \
+    -prune -mtime +"$DAYS" -print 2>/dev/null)
+fi
+
 # === Package manager and tool caches
 
 if [ "$DO_CACHES" -eq 1 ]; then
   section "Package manager and tool caches"
   echo "  note: caches are cleared wholesale; the age threshold does not apply here"
 
-  b=$(dir_bytes "$HOME/.npm/_cacache")
-  if [ "${b:-0}" -gt 0 ]; then
-    printf '  %-8s %s\n' "$(human "$b")" "npm _cacache"
-    TOTAL_BYTES=$((TOTAL_BYTES + b))
-    if [ "$DRY_RUN" -eq 0 ]; then
-      command -v npm >/dev/null 2>&1 && npm cache clean --force >/dev/null 2>&1 || rm -rf "$HOME/.npm/_cacache"
+  npm_cache="${NPM_CONFIG_CACHE:-$HOME/.cache/npm}"
+  for nc in "$npm_cache" "$HOME/.npm"; do
+    b=$(dir_bytes "$nc/_cacache")
+    if [ "${b:-0}" -gt 0 ]; then
+      printf '  %-8s %s\n' "$(human "$b")" "$nc/_cacache"
+      TOTAL_BYTES=$((TOTAL_BYTES + b))
+      if [ "$DRY_RUN" -eq 0 ]; then
+        command -v npm >/dev/null 2>&1 && npm cache clean --force >/dev/null 2>&1 || rm -rf "$nc/_cacache"
+      fi
     fi
-  fi
-
-  drop_dir "$HOME/.npm/_npx"
-  drop_dir "$HOME/.npm/_logs"
+    drop_dir "$nc/_npx"
+    drop_dir "$nc/_logs"
+  done
 
   if command -v pnpm >/dev/null 2>&1; then
     echo "  running: pnpm store prune"
     [ "$DRY_RUN" -eq 0 ] && pnpm store prune >/dev/null 2>&1
   fi
+
+  # Nx's own per-repo task/build cache - wholesale, like every other cache here (`nx reset`
+  # clears the same thing plus stops the daemon, which this intentionally doesn't do).
+  while IFS= read -r d; do
+    drop_dir "$d" "(Nx rebuilds this automatically)"
+  done < <(find "$PROJECTS" -type d -name node_modules -prune -o \
+    -type d \( -path '*/.nx/cache' -o -path '*/.nx/workspace-data' \) -print -prune 2>/dev/null)
 
   # Tool caches. Deliberately excludes ~/.cargo and ~/.rustup: Rust stays intact.
   for c in BraveSoftware ms-playwright ms-playwright-go puppeteer aws yarn node \
@@ -274,13 +407,198 @@ if [ "$DO_TMP" -eq 1 ]; then
     bytes=$((bytes + sz))
     count=$((count + 1))
     [ "$DRY_RUN" -eq 0 ] && rm -f -- "$f"
-  done < <(find "$HOME" -maxdepth 1 \( -name '.bash_history-*.tmp' -o -name '.claude.json.tmp.*' \) -print0 2>/dev/null)
+  done < <(
+    find "$HOME" -maxdepth 1 \( -name '.bash_history-*.tmp' -o -name '.claude.json.tmp.*' \) -print0 2>/dev/null
+    find "${XDG_STATE_HOME:-$HOME/.local/state}/bash" -maxdepth 1 -name 'history-*.tmp' -print0 2>/dev/null
+  )
   if [ "$count" -gt 0 ]; then
-    printf '  %-8s %d stale temp files in %s\n' "$(human "$bytes")" "$count" "$HOME"
+    printf '  %-8s %d stale temp files\n' "$(human "$bytes")" "$count"
     TOTAL_BYTES=$((TOTAL_BYTES + bytes))
   else
     echo "  none found"
   fi
+fi
+
+# === Desktop trash
+
+if [ "$DO_TRASH" -eq 1 ]; then
+  section "Desktop trash older than ${DAYS}d"
+  empty_trash
+fi
+
+# === Orphaned snap data
+
+# Snaps only ever read ~/snap/<name>, so a snap/ dir anywhere else was moved
+# there by hand and is dead weight; ~/snap/<name> also outlives an uninstall.
+if [ "$DO_HOME" -eq 1 ]; then
+  section "Orphaned snap data under \$HOME"
+  echo "  note: removed wholesale; the age threshold does not apply here"
+  found=0
+  while IFS= read -r -d '' sdir; do
+    for d in "$sdir"/*/; do
+      d="${d%/}"
+      is_snap_data "$d" || continue
+      if [ "$sdir" = "$HOME/snap" ] && command -v snap >/dev/null 2>&1 &&
+        snap list "$(basename "$d")" >/dev/null 2>&1; then
+        continue
+      fi
+      found=1
+      drop_dir "$d" "(orphaned snap data)" 2>/dev/null
+      if [ "$DRY_RUN" -eq 1 ]; then
+        [ -n "$(find "$d" ! -user "$(id -u)" -print -quit 2>/dev/null)" ] &&
+          printf '           needs: sudo rm -rf %s (has files not owned by you)\n' "$d"
+      elif [ -e "$d" ]; then
+        printf '           needs: sudo rm -rf %s (has files not owned by you)\n' "$d"
+      fi
+    done
+    [ "$DRY_RUN" -eq 0 ] && [ "$sdir" != "$HOME/snap" ] && rmdir "$sdir" 2>/dev/null
+  done < <(find "$HOME" -type d \( -name node_modules -o -name .git -o -name .cache \
+    -o -name .cargo -o -name .rustup -o -name .nvm -o -name Trash \) -prune \
+    -o -type d -name snap -print0 -prune 2>/dev/null)
+  [ "$found" -eq 0 ] && echo "  none found"
+fi
+
+# === Docker images and build cache
+
+if [ "$DO_DOCKER" -eq 1 ]; then
+  section "Docker images and build cache"
+  if command -v docker >/dev/null 2>&1; then
+    echo "  docker system df:"
+    docker system df 2>/dev/null | sed 's/^/    /'
+    echo "  note: only unused images and build cache are removed - running"
+    echo "        containers and volumes (postgres/redis data) are untouched"
+    if [ "$DRY_RUN" -eq 0 ]; then
+      docker image prune -a -f >/dev/null 2>&1
+      docker builder prune -a -f >/dev/null 2>&1
+    else
+      echo "  would run: docker image prune -a -f && docker builder prune -a -f"
+    fi
+  else
+    echo "  docker not found, skipping"
+  fi
+fi
+
+# === System logs and package cache (sudo)
+
+if [ "$DO_SYSTEM" -eq 1 ]; then
+  section "System journal and package cache (requires sudo)"
+  if command -v journalctl >/dev/null 2>&1; then
+    echo "  journalctl disk usage: $(journalctl --disk-usage 2>&1 | tail -1)"
+    if [ "$DRY_RUN" -eq 0 ]; then
+      sudo journalctl --vacuum-size=300M
+    else
+      echo "  would run: sudo journalctl --vacuum-size=300M"
+    fi
+  else
+    echo "  journalctl not found, skipping"
+  fi
+
+  pm_clean=""
+  if command -v apt-get >/dev/null 2>&1; then
+    pm_clean="sudo apt-get clean"
+  elif command -v dnf >/dev/null 2>&1; then
+    pm_clean="sudo dnf clean all"
+  elif command -v pacman >/dev/null 2>&1; then
+    pm_clean="sudo pacman -Sc --noconfirm"
+  elif command -v zypper >/dev/null 2>&1; then
+    pm_clean="sudo zypper clean --all"
+  elif command -v apk >/dev/null 2>&1; then
+    pm_clean="sudo apk cache clean"
+  elif command -v brew >/dev/null 2>&1; then
+    pm_clean="brew cleanup"
+  fi
+  if [ -z "$pm_clean" ]; then
+    echo "  no supported package manager found, skipping"
+  elif [ "$DRY_RUN" -eq 0 ]; then
+    $pm_clean
+  else
+    echo "  would run: ${pm_clean}"
+  fi
+fi
+
+# === Restore relocated home layout
+
+if [ "$DO_RESTORE" -eq 1 ]; then
+  section "Restore XDG home layout"
+  cfg="${XDG_CONFIG_HOME:-$HOME/.config}"
+  cache="${XDG_CACHE_HOME:-$HOME/.cache}"
+  state="${XDG_STATE_HOME:-$HOME/.local/state}"
+
+  want_dirs="$cfg/shell $cfg/npm $cfg/git $cfg/wget $cache/npm $cache/less \
+    $cache/wget $state/node $state/bash $state/vim"
+  for d in $want_dirs; do
+    if [ -d "$d" ]; then
+      printf '  ok    %s\n' "$d"
+    else
+      printf '  mkdir %s\n' "$d"
+      [ "$DRY_RUN" -eq 0 ] && mkdir -p "$d"
+    fi
+  done
+
+  env_file="$cfg/shell/env"
+  if [ -s "$env_file" ]; then
+    printf '  ok    %s\n' "$env_file"
+  else
+    printf '  write %s\n' "$env_file"
+    if [ "$DRY_RUN" -eq 0 ]; then
+      mkdir -p "$cfg/shell"
+      cat >"$env_file" <<'ENV'
+# ~/.config/shell/env - single source of truth for cross-shell environment.
+# Sourced from ~/.bash_profile, ~/.bashrc and ~/.profile. POSIX sh only.
+export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
+export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+export XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
+export NPM_CONFIG_USERCONFIG="$XDG_CONFIG_HOME/npm/npmrc"
+export NPM_CONFIG_CACHE="$XDG_CACHE_HOME/npm"
+export NODE_REPL_HISTORY="$XDG_STATE_HOME/node/repl_history"
+export LESSHISTFILE="$XDG_CACHE_HOME/less/history"
+export WGETRC="$XDG_CONFIG_HOME/wget/wgetrc"
+export HISTFILE="$XDG_STATE_HOME/bash/history"
+ENV
+    fi
+  fi
+
+  for rc in "$HOME/.bashrc" "$HOME/.profile" "$HOME/.bash_profile"; do
+    [ -f "$rc" ] || continue
+    if [ -L "$rc" ]; then
+      # A link into a config repo: writing here would land in its commits.
+      if grep -q '.config/shell/env' "$rc"; then
+        printf '  ok    %s sources env\n' "$rc"
+      else
+        printf '  skip  %s is a link; add the line to its repo yourself\n' "$rc"
+      fi
+      continue
+    fi
+    if grep -q '.config/shell/env' "$rc"; then
+      printf '  ok    %s sources env\n' "$rc"
+    else
+      printf '  patch %s to source env\n' "$rc"
+      [ "$DRY_RUN" -eq 0 ] &&
+        printf '\n[ -r "$HOME/.config/shell/env" ] && . "$HOME/.config/shell/env"\n' >>"$rc"
+    fi
+  done
+
+  # Only re-points a plain-text store that is already in use, so its file
+  # lives under XDG. A keychain, libsecret or gh helper is never replaced
+  # with a plain-text one.
+  cred="$cfg/git/credentials"
+  want_helper="store --file $cred"
+  have_helper=$(git config --global credential.helper 2>/dev/null || true)
+  case "$have_helper" in
+  "$want_helper")
+    printf '  ok    git credential.helper -> %s\n' "$cred"
+    ;;
+  store | "store "*)
+    printf '  set   git credential.helper -> %s\n' "$cred"
+    [ "$DRY_RUN" -eq 0 ] && git config --global credential.helper "$want_helper"
+    ;;
+  *)
+    printf '  ok    git credential.helper is %s, left as it is\n' "${have_helper:-unset}"
+    ;;
+  esac
+
+  [ "$DRY_RUN" -eq 1 ] && echo "  re-run with --yes to apply"
 fi
 
 # === Summary

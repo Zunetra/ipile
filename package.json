@@ -1,6 +1,6 @@
 {
   "name": "ipile",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "type": "module",
   "description": "Machine bootstrap and git completion. Toolchains, git identities, hooks and global config, one skippable step at a time.",
@@ -66,7 +66,17 @@
     "format:install": "scripts/shfmt.sh --install",
     "build": "bash build-and-install.sh",
     "symlink": "scripts/symlink-check.sh",
-    "test": "pnpm run check && pnpm run lint && pnpm run symlink"
+    "ident": "scripts/ident-check.sh",
+    "helpers": "scripts/helpers-check.sh",
+    "profiles": "scripts/profiles-check.sh",
+    "uninstall": "scripts/uninstall-check.sh",
+    "doctor:check": "scripts/doctor-check.sh",
+    "package": "scripts/package-check.sh",
+    "stats": "scripts/stats.sh",
+    "config:check": "scripts/config-check.sh",
+    "cleanup:check": "scripts/cleanup-check.sh",
+    "globals:check": "scripts/globals-check.sh",
+    "test": "pnpm run check && pnpm run lint && pnpm run symlink && pnpm run ident && pnpm run helpers && pnpm run profiles && pnpm run uninstall && pnpm run doctor:check && pnpm run package && pnpm run config:check && pnpm run cleanup:check && pnpm run globals:check"
   },
   "validate-branch-name": {
     "pattern": "^(main|develop|live)$|^(feature|fix|refactor|hotfix|release|conflict|chore)/.*$",

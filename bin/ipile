@@ -26,12 +26,24 @@ SCRIPT_DIR="$(cd -P -- "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
 unset SOURCE LINK_DIR
 IPILE_HOME="$(dirname "$SCRIPT_DIR")"
 IPILE_LIB="${IPILE_HOME}/lib"
-IPILE_VAR="${IPILE_VAR:-${IPILE_HOME}/var}"
+# State, logs and backups. Beside the install when it is writable, which
+# is the curl install in ~/.ipile. A package install lives somewhere only
+# root can write, /usr/share/ipile or Homebrew's cellar, so its state goes
+# to the XDG state directory instead.
+if [ -z "${IPILE_VAR:-}" ]; then
+  if [ -w "$IPILE_HOME" ]; then
+    IPILE_VAR="${IPILE_HOME}/var"
+  else
+    IPILE_VAR="${XDG_STATE_HOME:-$HOME/.local/state}/ipile"
+  fi
+fi
+# Set by a package build: apt or brew. Empty for the curl install.
+IPILE_PACKAGED="$(cat "${IPILE_HOME}/.packaged" 2>/dev/null || true)"
 IPILE_VERSION="$(cat "${IPILE_HOME}/VERSION" 2>/dev/null || printf 'dev')"
 IPILE_RUN_ID="$(date -u '+%Y%m%d-%H%M%S')"
 IPILE_HAD_FAILURE=0
 
-export IPILE_HOME IPILE_LIB IPILE_VAR IPILE_VERSION IPILE_RUN_ID
+export IPILE_HOME IPILE_LIB IPILE_VAR IPILE_VERSION IPILE_RUN_ID IPILE_PACKAGED
 
 # shellcheck source=/dev/null
 . "${IPILE_LIB}/manifest.sh"
@@ -49,6 +61,14 @@ export IPILE_HOME IPILE_LIB IPILE_VAR IPILE_VERSION IPILE_RUN_ID
 . "${IPILE_LIB}/core/identity.sh"
 # shellcheck source=/dev/null
 . "${IPILE_LIB}/core/projects.sh"
+# shellcheck source=/dev/null
+. "${IPILE_LIB}/core/shellfile.sh"
+# shellcheck source=/dev/null
+. "${IPILE_LIB}/core/helpers.sh"
+# shellcheck source=/dev/null
+. "${IPILE_LIB}/core/profiles.sh"
+# shellcheck source=/dev/null
+. "${IPILE_LIB}/core/configfiles.sh"
 # shellcheck source=/dev/null
 . "${IPILE_LIB}/core/registry.sh"
 
@@ -68,21 +88,41 @@ USAGE
   ipile run [options]            Run modules
   ipile <module>                 Run one module
   ipile status                   What is set up on this machine
-  ipile doctor                   Verify everything, change nothing
+  ipile doctor [--fix]           Verify everything; --fix offers to repair
   ipile restore [run-id]         List or restore a backup
   ipile update                   Update ipile itself
+  ipile uninstall [--purge]      Remove ipile, keep your keys and accounts
   ipile version                  Print the version
+
+GIT ACCOUNTS
+  ipile git accounts             Add, rename, repair accounts, pick the default
+  ipile git keys [--test]        Every SSH key, what uses it, who it logs in as
+  ipile git default [alias]      Switch the default account, commits and pushes
+  ipile git use [alias|--back]   Switch accounts for now, keep the default
+  ipile git sync [--dry-run]     Apply hand edits to ~/.config/ipile/profiles
+
+CONFIG REPO
+  ipile config status            What is in place, what is not committed
+  ipile config pull              Pull your config repo, place anything new
+  ipile config apply             Put every config file back in place
+  ipile plan                     The whole run as a dry run (ipile run --dry-run)
+  ipile export [file]            Write your accounts to a file, no private keys
+  ipile import <file>            Set up accounts from an exported file
 
 MODULES
   system         System packages and build tools
-  rust           Rust via rustup, with rustfmt and clippy
-  node           Node.js via nvm
-  pkgmanagers    Corepack, pnpm, yarn
   git-install    Git itself
+  workspace      Your projects folder, created once and shared
+  config-files   Shell, editor and tool configs from your own git repo
+  shell          zsh as your login shell, history, completion, git prompt
+  editor         Neovim, vim, ripgrep, fd, your nvim config
   git-identity   One identity: name, email, SSH key, signing
   git-accounts   Several identities, one per remote
   git-hooks      Global hooks, gclone and gitprofile
   git-globals    Git config and aliases
+  rust           Rust via rustup, with rustfmt and clippy
+  node           Node.js via nvm
+  pkgmanagers    Corepack, pnpm, yarn
   dotfiles       Global editor and formatter configs
   guard          dev-guard scanner, npm hardening, daily sweep
   cleanup        Reclaim disk from caches, build artifacts, agent sessions
@@ -238,7 +278,7 @@ cmd_menu() {
     "Set up git accounts only" \
     "Install toolchains only (rust, node, package managers)" \
     "Write the global config files only" \
-    "Nothing, quit"
+    "Nothing, quit" || return 1
 
   case "$choice" in
     1)
@@ -269,6 +309,169 @@ cmd_status() {
   ui_banner "ipile ${IPILE_VERSION}" "$IPILE_DISTRO"
   registry_overview
   echo -e "  ${DIM}Run 'ipile doctor' to verify, or 'ipile' to change anything.${NC}"
+  echo ""
+}
+
+# === Git keys and default
+#
+# Not modules: one reads, the other is a single decision, and neither has
+# a detect or verify of its own. They share identity.sh with git-accounts,
+# so the menu there and these commands cannot disagree.
+
+cmd_git_keys() {
+  os_detect || exit 1
+  local arg test=""
+  for arg in "$@"; do
+    case "$arg" in
+      --test) test="--test" ;;
+      *)
+        ui_err "Unknown option: ${arg}"
+        exit 1
+        ;;
+    esac
+  done
+  ui_banner "ipile ${IPILE_VERSION}" "SSH keys"
+  ident_print_keys $test
+}
+
+cmd_git_default() {
+  os_detect || exit 1
+  local arg want="" full=""
+  for arg in "$@"; do
+    case "$arg" in
+      --dry-run) IPILE_DRY_RUN=1 ;;
+      --yes | -y) IPILE_ASSUME_YES=1 ;;
+      -*)
+        ui_err "Unknown option: ${arg}"
+        exit 1
+        ;;
+      *) want="$arg" ;;
+    esac
+  done
+  export IPILE_DRY_RUN IPILE_ASSUME_YES
+
+  ui_banner "ipile ${IPILE_VERSION}" "Default git account"
+  ident_init
+
+  local d
+  d="$(ident_host_default_key github.com 2>/dev/null || true)"
+  ui_info "Currently, commits default to: $(git config --global user.name 2>/dev/null || printf 'nobody') <$(git config --global user.email 2>/dev/null || printf 'none')>"
+  [ -n "$d" ] && ui_info "Currently, plain git@github.com pushes with: $(ident_tilde "${d%|*}") (${d#*|})"
+
+  if [ -z "$want" ]; then
+    ident_pick_default || exit 1
+    return 0
+  fi
+
+  # Either spelling: github-work or just work.
+  for d in $(ident_all_full_aliases); do
+    if [ "$d" = "$want" ] || [ "$(ident_short_alias "$d")" = "$want" ]; then
+      full="$d"
+      break
+    fi
+  done
+  if [ -z "$full" ]; then
+    ui_err "No profile called ${want}. See them with: ipile git keys"
+    exit 1
+  fi
+  ident_set_default "$full" || exit 1
+  echo ""
+}
+
+# cmd_flags <args...>. The --dry-run and --yes every write command takes,
+# leaving the rest in CMD_ARGS.
+cmd_flags() {
+  CMD_ARGS=()
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --dry-run) IPILE_DRY_RUN=1 ;;
+      --yes | -y) IPILE_ASSUME_YES=1 ;;
+      *) CMD_ARGS+=("$arg") ;;
+    esac
+  done
+  export IPILE_DRY_RUN IPILE_ASSUME_YES
+}
+
+cmd_git_use() {
+  os_detect || exit 1
+  local arg want="" back=0 d full=""
+  for arg in "$@"; do
+    case "$arg" in
+      --back) back=1 ;;
+      --dry-run) IPILE_DRY_RUN=1 ;;
+      -*)
+        ui_err "Unknown option: ${arg}"
+        exit 1
+        ;;
+      *) want="$arg" ;;
+    esac
+  done
+  export IPILE_DRY_RUN
+  ident_init
+
+  if [ "$back" -eq 1 ]; then
+    ident_use_back || exit 1
+    exit 0
+  fi
+  if [ -z "$want" ]; then
+    ident_pick_use || exit 1
+    exit 0
+  fi
+  for d in $(ident_all_full_aliases); do
+    if [ "$d" = "$want" ] || [ "$(ident_short_alias "$d")" = "$want" ]; then
+      full="$d"
+      break
+    fi
+  done
+  if [ -z "$full" ]; then
+    ui_err "No profile called ${want}. See them with: ipile git keys"
+    exit 1
+  fi
+  ident_use "$full" || exit 1
+}
+
+cmd_git_sync() {
+  os_detect || exit 1
+  cmd_flags "$@"
+  ui_banner "ipile ${IPILE_VERSION}" "Sync accounts"
+  ident_init
+  if ! profiles_exists && ! profiles_ensure; then
+    ui_info "No ~/.config/ipile/profiles yet. Add an account with: ipile git accounts"
+    exit 0
+  fi
+  profiles_sync
+  echo ""
+}
+
+cmd_export() {
+  os_detect || exit 1
+  local out="${1:-ipile-profiles.ini}"
+  ident_init
+  if ! profiles_exists && ! profiles_ensure; then
+    ui_err "No accounts to export yet."
+    exit 1
+  fi
+  if [ -e "$out" ] && ! ui_confirm "${out} exists. Overwrite it?" "n"; then
+    exit 1
+  fi
+  profiles_export "$out"
+  ui_ok "Exported $(profiles_list | grep -c .) account(s) to ${out}"
+  ui_info "No private keys are in it. On the other machine: ipile import ${out}"
+}
+
+cmd_import() {
+  os_detect || exit 1
+  cmd_flags "$@"
+  local src="${CMD_ARGS[0]:-}"
+  if [ -z "$src" ] || [ ! -f "$src" ]; then
+    ui_err "Usage: ipile import <file>   (a file written by ipile export)"
+    exit 1
+  fi
+  ui_banner "ipile ${IPILE_VERSION}" "Import accounts"
+  ident_init
+  profiles_exists || profiles_ensure || true
+  profiles_import "$src" || exit 1
   echo ""
 }
 
@@ -342,6 +545,15 @@ summary() {
   echo ""
   echo -e "  ${DIM}Restart your terminal so the new PATH and shell helpers load.${NC}"
   echo ""
+
+  # Asked once per machine, after a run, never again. ipile has no
+  # telemetry, so this is the only way to learn which modules matter.
+  if [ "${IPILE_ASSUME_YES:-0}" != "1" ] && [ -z "$(state_get survey_shown 2>/dev/null || true)" ]; then
+    echo -e "  ${DIM}ipile collects nothing about you. Which modules you use is a 30 second form:${NC}"
+    echo -e "  ${DIM}https://github.com/Zunetra/ipile/issues/new?template=modules.yml${NC}"
+    echo ""
+    state_set survey_shown 1 2>/dev/null || true
+  fi
 }
 
 # === Dispatch
@@ -349,13 +561,63 @@ summary() {
 COMMAND="${1:-menu}"
 [ $# -gt 0 ] && shift
 
+# === Helpers follow the version
+#
+# The first command after any upgrade refreshes the shell helper block,
+# in rc files that already have the helpers and nowhere else. Done here
+# rather than in update.sh because the updater that runs is the old
+# version's, and an old updater knows nothing about refreshing. This way
+# every upgrade path converges, including a forced reinstall.
+case "$COMMAND" in
+  version | --version | -v | help | --help | -h | uninstall) ;;
+  *)
+    if [ "$IPILE_VERSION" != "dev" ] \
+      && [ "$(state_get helpers_version 2>/dev/null || true)" != "$IPILE_VERSION" ]; then
+      os_detect >/dev/null 2>&1 || true
+      helpers_refresh
+      state_set helpers_version "$IPILE_VERSION" 2>/dev/null || true
+    fi
+    ;;
+esac
+
 case "$COMMAND" in
   menu) cmd_menu ;;
   run) cmd_run "$@" ;;
   status) cmd_status ;;
-  doctor) bash "${IPILE_LIB}/doctor.sh" ;;
+  doctor) bash "${IPILE_LIB}/doctor.sh" "$@" ;;
   restore) cmd_restore "$@" ;;
-  update) bash "${IPILE_LIB}/update.sh" ;;
+  update)
+    # A package manager owns those files. Replacing them by hand would put
+    # them out of step with what it thinks is installed.
+    case "$IPILE_PACKAGED" in
+      apt) ui_info "ipile was installed as a .deb. Update it with: sudo apt install ./ipile_<version>_all.deb" ;;
+      brew) ui_info "ipile was installed with Homebrew. Update it with: brew upgrade ipile" ;;
+      *) bash "${IPILE_LIB}/update.sh" ;;
+    esac
+    ;;
+  export) cmd_export "$@" ;;
+  plan) cmd_run --dry-run "$@" ;;
+  config)
+    os_detect || exit 1
+    SUB="${1:-status}"
+    [ $# -gt 0 ] && shift
+    cmd_flags "$@"
+    if ! cf_configured; then
+      ui_info "No config repo yet. Set one up with: ipile config-files"
+      exit 0
+    fi
+    case "$SUB" in
+      status) cf_status ;;
+      pull) cf_pull ;;
+      apply) cf_apply && shellfile_hook_all ;;
+      *)
+        ui_err "Unknown: ipile config ${SUB}. Use status, pull or apply."
+        exit 1
+        ;;
+    esac
+    ;;
+  import) cmd_import "$@" ;;
+  uninstall) bash "${IPILE_LIB}/uninstall.sh" "$@" ;;
   version | --version | -v) printf '%s\n' "$IPILE_VERSION" ;;
   help | --help | -h)
     usage
@@ -380,6 +642,10 @@ case "$COMMAND" in
     [ $# -gt 0 ] && shift
     case "$SUB" in
       accounts | multiple-accounts) cmd_run --only git-accounts "$@" ;;
+      keys | ssh) cmd_git_keys "$@" ;;
+      default) cmd_git_default "$@" ;;
+      sync) cmd_git_sync "$@" ;;
+      use) cmd_git_use "$@" ;;
       identity) cmd_run --only git-identity "$@" ;;
       hooks) cmd_run --only git-hooks "$@" ;;
       globals | config) cmd_run --only git-globals "$@" ;;
@@ -412,11 +678,16 @@ STATUS=$?
 # Never fatal, and never printed for help, which exits above. Skipped after
 # update too: IPILE_VERSION was read before the update ran, so it would
 # announce the version that was just installed.
-if [ "$COMMAND" != "version" ] && [ "$COMMAND" != "--version" ] && [ "$COMMAND" != "update" ]; then
+if [ "$COMMAND" != "version" ] && [ "$COMMAND" != "--version" ] && [ "$COMMAND" != "update" ] \
+  && [ "$COMMAND" != "uninstall" ]; then
   LATEST="$(curl -fsSL "${IPILE_BASE_URL:-BASE_URL_PLACEHOLDER}/version.txt" 2>/dev/null || printf '')"
   if [ -n "$LATEST" ] && version_newer "$LATEST" "$IPILE_VERSION"; then
     echo ""
-    echo "Update available: ${LATEST}  (run: ipile update)"
+    case "$IPILE_PACKAGED" in
+      brew) echo "Update available: ${LATEST}  (run: brew upgrade ipile)" ;;
+      apt) echo "Update available: ${LATEST}  (download the new .deb from the release page)" ;;
+      *) echo "Update available: ${LATEST}  (run: ipile update)" ;;
+    esac
   fi
 fi
 

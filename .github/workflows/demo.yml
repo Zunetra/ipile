@@ -1,0 +1,45 @@
+name: Demo
+
+# Re-records docs/demo/demo.gif from docs/demo/demo.tape and pushes it to
+# the chore/demo-gif branch, opening a pull request when the repository
+# lets Actions do that (Settings > Actions > General > "Allow GitHub
+# Actions to create and approve pull requests"). Run it by hand whenever
+# the output it shows changes.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Build the recorder
+        run: docker build -t ipile-vhs docs/demo
+
+      - name: Record
+        run: |
+          docker run --rm -v "$PWD":/vhs ipile-vhs docs/demo/demo.tape
+          sudo chown "$(id -u):$(id -g)" docs/demo/demo.gif
+          ls -la docs/demo/demo.gif
+
+      - name: Push the GIF and open a pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "ipile demo"
+          git config user.email "noreply@github.com"
+          git switch -c chore/demo-gif
+          git add docs/demo/demo.gif
+          git commit -m "docs: re-record the demo gif"
+          git push --force origin chore/demo-gif
+          gh pr create --base main --head chore/demo-gif \
+            --title "docs: re-record the demo gif" \
+            --body "Recorded from docs/demo/demo.tape by the Demo workflow." \
+            || echo "Could not open a pull request. The GIF is on branch chore/demo-gif."

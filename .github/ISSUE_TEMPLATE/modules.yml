@@ -1,0 +1,31 @@
+name: Which modules do you use?
+description: Thirty seconds that decide what gets attention next. ipile has no telemetry, so this is how we find out.
+title: "Modules I use"
+labels: [survey]
+body:
+  - type: checkboxes
+    id: modules
+    attributes:
+      label: Modules you run
+      options:
+        - label: system
+        - label: rust
+        - label: node
+        - label: pkgmanagers
+        - label: git-install
+        - label: git-identity
+        - label: git-accounts (several accounts)
+        - label: git-hooks
+        - label: git-globals
+        - label: dotfiles
+        - label: guard
+        - label: cleanup
+  - type: input
+    id: accounts
+    attributes:
+      label: How many git accounts on one machine?
+      placeholder: "2"
+  - type: textarea
+    id: missing
+    attributes:
+      label: What would you add or change?

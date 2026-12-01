@@ -86,6 +86,22 @@ check "new Host blocks set IdentitiesOnly" grep -q "IdentitiesOnly yes" "$SSH_CO
 check "the helpers find the adopted key" bash -c \
   ". '${IPILE_LIB}/assets/shell/gitidentity.sh'; [ \"\$(_ipile_key_for github-personal)\" = '$HOME/.ssh/id_ed25519' ]"
 
+echo "An ssh that spells paths the macOS way"
+mkdir -p "${WORK}/macssh"
+cat >"${WORK}/macssh/ssh" <<'FAKE'
+#!/bin/sh
+# Prints the fallback list with an absolute home that is not $HOME, the
+# way Apple's ssh expands it from the passwd entry.
+for n in id_rsa id_ecdsa id_ecdsa_sk id_ed25519 id_ed25519_sk id_xmss id_dsa; do
+  echo "identityfile /Users/runner/.ssh/${n}"
+done
+FAKE
+chmod +x "${WORK}/macssh/ssh"
+check "the fallback list is still recognised" \
+  bash -c "PATH='${WORK}/macssh':\$PATH; $(declare -f ident_ssh_keys_for ident_ssh_key_explicit ident_ssh_key_is_builtin); IDENT_SSH_BUILTIN_KEYS='$IDENT_SSH_BUILTIN_KEYS'; SSH_CONFIG='$SSH_CONFIG'; ! ident_ssh_key_explicit github.com"
+check "and the implicit key is found in \$HOME" \
+  bash -c "PATH='${WORK}/macssh':\$PATH; $(declare -f ident_ssh_keys_for ident_ssh_key_explicit ident_ssh_key_is_builtin ident_host_default_key); IDENT_SSH_BUILTIN_KEYS='$IDENT_SSH_BUILTIN_KEYS'; SSH_CONFIG='$SSH_CONFIG'; [ \"\$(ident_host_default_key github.com)\" = '$HOME/.ssh/id_ed25519|implicit' ]"
+
 echo "Exact Host matching"
 printf '\nHost github-workplace\n  HostName github.com\n' >>"$SSH_CONFIG"
 check "github-workplace does not count as github-work" bash -c "! (HOME='$HOME'; SSH_CONFIG='$SSH_CONFIG'; . '${IPILE_LIB}/core/identity.sh'; ident_has_host_block github-work)"

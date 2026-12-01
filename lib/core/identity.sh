@@ -108,22 +108,37 @@ ident_key_path() {
 # that name, expanded, one per line.
 ident_ssh_keys_for() {
   command -v ssh >/dev/null 2>&1 || return 1
-  local cfg="$SSH_CONFIG"
+  local cfg="$SSH_CONFIG" pw_home
   [ -f "$cfg" ] || cfg=/dev/null
+  # Linux ssh prints ~ as written; Apple's ssh expands it from the passwd
+  # entry. That home is not $HOME under sudo -E or in a sandbox, so both
+  # spellings are mapped to $HOME.
+  pw_home="$(eval "printf '%s' ~$(id -un 2>/dev/null)" 2>/dev/null || true)"
   ssh -G -F "$cfg" "$1" </dev/null 2>/dev/null \
     | sed -n 's/^identityfile //p' \
-    | sed "s|^~/|${HOME}/|"
+    | sed "s|^~/|${HOME}/|" \
+    | if [ -n "$pw_home" ] && [ "$pw_home" != "$HOME" ]; then
+      sed "s|^${pw_home}/|${HOME}/|"
+    else
+      cat
+    fi
 }
 
 # ident_ssh_key_is_builtin <path>. True for the file names ssh tries when
 # nothing names a key, which is how an explicit choice is told apart from
 # ssh falling back to its defaults.
+# Matched by file name inside a .ssh folder, not by full path: ssh spells
+# the home part differently per platform (Linux keeps ~, Apple's ssh does
+# not), and a full-path match took the fallback list for an explicit
+# choice on macOS.
+IDENT_SSH_BUILTIN_KEYS="id_rsa id_ecdsa id_ecdsa_sk id_ed25519 id_ed25519_sk id_xmss id_dsa"
+
 ident_ssh_key_is_builtin() {
-  case "$1" in
-    "$HOME/.ssh/id_rsa" | "$HOME/.ssh/id_ecdsa" | "$HOME/.ssh/id_ecdsa_sk" | \
-      "$HOME/.ssh/id_ed25519" | "$HOME/.ssh/id_ed25519_sk" | \
-      "$HOME/.ssh/id_xmss" | "$HOME/.ssh/id_dsa") return 0 ;;
-  esac
+  local dir="${1%/*}" name="${1##*/}" n
+  case "$dir" in */.ssh) ;; *) return 1 ;; esac
+  for n in $IDENT_SSH_BUILTIN_KEYS; do
+    [ "$name" = "$n" ] && return 0
+  done
   return 1
 }
 
@@ -162,9 +177,11 @@ ident_host_default_key() {
     printf '%s|explicit' "$k"
     return 0
   fi
-  for k in $(ident_ssh_keys_for "$host"); do
-    if [ -f "$k" ]; then
-      printf '%s|implicit' "$k"
+  # The fallback is ssh's fixed list, in ssh's order, looked up in $HOME
+  # directly rather than through ssh's spelling of the path.
+  for k in $IDENT_SSH_BUILTIN_KEYS; do
+    if [ -f "$HOME/.ssh/${k}" ]; then
+      printf '%s|implicit' "$HOME/.ssh/${k}"
       return 0
     fi
   done
@@ -202,6 +219,25 @@ ident_host_names() {
   [ -f "$SSH_CONFIG" ] || return 0
   awk 'tolower($1) == "host" { for (i = 2; i <= NF; i++) if ($i !~ /[*?!]/) print $i }' \
     "$SSH_CONFIG" | sort -u
+}
+
+# ident_remove_host_block <name>. Deletes the Host block that names
+# exactly this host, up to the next Host or Match line, with the blank
+# line before it. A Host line listing other names too is left alone.
+ident_remove_host_block() {
+  local name="$1" content
+  ident_has_host_block "$name" || return 1
+  content="$(awk -v want="$name" '
+    tolower($1) == "host" || tolower($1) == "match" {
+      skip = (tolower($1) == "host" && NF == 2 && $2 == want)
+      if (skip) { held = 0; next }
+    }
+    skip { next }
+    { if (held) print ""; held = 0 }
+    /^[[:space:]]*$/ { held = 1; next }
+    { print }
+  ' "$SSH_CONFIG")"
+  printf '%s\n' "$content" | fs_write "$SSH_CONFIG" 600
 }
 
 # ident_profile_key <full-alias>. The private key a profile really uses:

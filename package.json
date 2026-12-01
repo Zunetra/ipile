@@ -75,7 +75,8 @@
     "stats": "scripts/stats.sh",
     "config:check": "scripts/config-check.sh",
     "cleanup:check": "scripts/cleanup-check.sh",
-    "test": "pnpm run check && pnpm run lint && pnpm run symlink && pnpm run ident && pnpm run helpers && pnpm run profiles && pnpm run uninstall && pnpm run doctor:check && pnpm run package && pnpm run config:check && pnpm run cleanup:check"
+    "globals:check": "scripts/globals-check.sh",
+    "test": "pnpm run check && pnpm run lint && pnpm run symlink && pnpm run ident && pnpm run helpers && pnpm run profiles && pnpm run uninstall && pnpm run doctor:check && pnpm run package && pnpm run config:check && pnpm run cleanup:check && pnpm run globals:check"
   },
   "validate-branch-name": {
     "pattern": "^(main|develop|live)$|^(feature|fix|refactor|hotfix|release|conflict|chore)/.*$",

@@ -474,7 +474,7 @@ An arrow points from a module to the ones that declare it in
 | `git-identity` | One identity: name, email, SSH key, signing                            |
 | `git-accounts` | Several identities, one per remote                                     |
 | `git-hooks`    | Global hooks, plus `gclone`, `gremote` and `gitprofile`                |
-| `git-globals`  | 30 git settings and 11 aliases, version gated                          |
+| `git-globals`  | A recommended or minimal preset, your editor, 22 aliases               |
 | `rust`         | rustup, the stable toolchain, rustfmt, clippy                          |
 | `node`         | nvm, then Node 24 as the default, per [the manifest](#pinned-versions) |
 | `pkgmanagers`  | Corepack, pnpm, yarn                                                   |
@@ -750,6 +750,47 @@ drift the scan exists to catch:
 Renaming the key that plain `git@github.com` falls back to, such as
 `~/.ssh/id_ed25519`, first pins it in a `Host github.com` block under its
 new name, so those remotes keep working.
+
+### Adding over an existing account
+
+When a new account's name is already taken, ipile asks rather than
+overwrites:
+
+```
+  [1] Keep it as it is, and add the new account under another name
+  [2] Update it: new name, email or username, same key
+  [3] Replace its key with a new one (the old key is backed up)
+  [4] Skip this account
+```
+
+The first account added in a run also asks whether this run may update
+existing accounts at all. "Add only" never touches them.
+
+**Start fresh** is the third answer there: every account is backed up and
+removed (its `~/.gitconfig-<alias>`, `Host` block, identity map line,
+profiles file entry, the default block and the `includeIf` rules), so you
+can add them again from nothing. SSH keys, other `Host` blocks and your
+global identity are kept. It asks you to type `fresh`, and is never done
+under `--yes`.
+
+### Git settings
+
+`git-globals` asks for a preset and an editor:
+
+- **Recommended**: `git pull` rebases instead of making merge commits,
+  `fixup!` commits autosquash, and status, log and fetch get faster
+  (untracked cache, commit graphs)
+- **Minimal**: exactly what ipile set before presets, so `git pull` keeps
+  merging
+- **Editor**: chosen from what is installed (`code --wait`, `nvim`, `vim`,
+  `nano`), no longer always VS Code
+
+Any setting your config repo's git config already sets is kept, and
+listed as kept. New aliases: `git sync` (fetch, then rebase onto the
+upstream), `git fixup <sha>`, `git amend`, `git pushf` (force with lease,
+never a plain force), `git recent`, `git gone` and `git prune-gone`
+(branches whose remote was deleted, removed one by one after asking),
+`git last`, `git contributors`, `git root` and `git code`.
 
 ### Switching for now
 

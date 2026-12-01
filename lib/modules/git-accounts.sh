@@ -53,6 +53,10 @@ detect() {
 
 # === Helpers
 
+# How an existing account is treated when a new one uses its name:
+# "add" never changes it, "update" asks each time. Asked once per run.
+ACCOUNTS_MODE=""
+
 # 1 once this run keeps ~/.config/ipile/profiles in step. 0 when the user
 # declined moving an existing setup over, which keeps the old behaviour.
 ACCOUNTS_PROFILES=0
@@ -445,8 +449,133 @@ accounts_repair() {
 
 # === Adding
 
+# accounts_ask_mode. Asked before the first account added in a run, when
+# any already exist.
+accounts_ask_mode() {
+  local choice
+  [ -n "$ACCOUNTS_MODE" ] && return 0
+  [ -n "$(ident_all_full_aliases)" ] || {
+    ACCOUNTS_MODE="add"
+    return 0
+  }
+  echo ""
+  echo -e "  ${BOLD}You already have accounts here.${NC}"
+  echo ""
+  ui_menu choice \
+    "Add only: never change an existing account" \
+    "Add, and let me update an existing account when a name matches" \
+    "!Start fresh: back up and remove every existing account (keys are kept)" || return 1
+  case "$choice" in
+    1) ACCOUNTS_MODE="add" ;;
+    2) ACCOUNTS_MODE="update" ;;
+    3)
+      accounts_start_fresh || return 1
+      ACCOUNTS_MODE="add"
+      ;;
+  esac
+}
+
+# accounts_start_fresh. Backs up and removes every profile ipile knows,
+# so accounts can be added from nothing. SSH keys are never touched: one
+# may still be registered on an account you will add back. Host blocks
+# that are not a profile's, and the global git identity, stay too.
+accounts_start_fresh() {
+  local full short host gc
+  if [ "${IPILE_ASSUME_YES:-0}" = "1" ]; then
+    ui_err "Starting fresh removes every account, so it is never done under --yes."
+    return 1
+  fi
+
+  echo ""
+  ui_warn "This removes every account below. Each file is backed up first."
+  for full in $(ident_all_full_aliases); do
+    printf "     %s  %b%s%b\n" "$full" "$DIM" "$(ident_email "$full" 2>/dev/null || true)" "$NC"
+  done
+  echo ""
+  ui_info "Removed: ~/.gitconfig-<alias>, each profile's Host block, ~/.gitidentities,"
+  ui_info "the profiles file's accounts, ipile's default block and includeIf rules."
+  ui_info "Kept: every SSH key, other Host blocks, and your global git identity."
+  echo ""
+  ui_type_word "fresh" "Type 'fresh' to remove them:" || return 1
+
+  for full in $(ident_all_full_aliases); do
+    short="$(ident_short_alias "$full")"
+    if [ -f "$HOME/.gitconfig-${short}" ]; then
+      fs_backup "$HOME/.gitconfig-${short}"
+      run rm -f -- "$HOME/.gitconfig-${short}"
+    fi
+    ident_remove_host_block "$full" >/dev/null 2>&1 || true
+    if profiles_has "$short"; then
+      fs_backup "$PROFILES_FILE"
+      run git config -f "$PROFILES_FILE" --remove-section "profile.${short}"
+    fi
+  done
+
+  if [ -s "$IDENTITIES_FILE" ]; then
+    : | fs_write "$IDENTITIES_FILE" 644
+  fi
+  if profiles_exists && [ -n "$(profiles_default_get || true)" ]; then
+    run git config -f "$PROFILES_FILE" --unset default.profile
+  fi
+  if [ -f "$SSH_CONFIG" ]; then
+    for host in $(sed -n 's/^# >>> ipile default \(.*\) >>>$/\1/p' "$SSH_CONFIG"); do
+      fs_remove_block "$SSH_CONFIG" "default ${host}" 600 >/dev/null 2>&1 || true
+    done
+  fi
+  gc="$(ident_global_gitconfig)"
+  fs_remove_block "$gc" "$INCLUDES_BLOCK" >/dev/null 2>&1 || true
+  state_set git_use_active "" 2>/dev/null || true
+
+  ui_ok "Every account is removed. Backups: $(fs_backup_dir)"
+}
+
+# accounts_existing_choice <full>. What to do when a new account's name is
+# taken. Leaves keep, update, replace or skip in ACCOUNTS_ACTION.
+accounts_existing_choice() {
+  local full="$1" choice
+  if [ "$ACCOUNTS_MODE" = "add" ]; then
+    ui_warn "${full} already exists, and this run only adds. Choose another name."
+    ACCOUNTS_ACTION="keep"
+    return 0
+  fi
+  echo ""
+  ui_warn "${full} already exists (key $(ident_tilde "$(ident_profile_key "$full")"))."
+  ui_menu choice \
+    "Keep it as it is, and add the new account under another name" \
+    "Update it: new name, email or username, same key" \
+    "Replace its key with a new one (the old key is backed up)" \
+    "Skip this account" || return 1
+  case "$choice" in
+    1) ACCOUNTS_ACTION="keep" ;;
+    2) ACCOUNTS_ACTION="update" ;;
+    3) ACCOUNTS_ACTION="replace" ;;
+    *) ACCOUNTS_ACTION="skip" ;;
+  esac
+}
+
+# accounts_regenerate_key <key> <email> <label>. Backs the old pair up,
+# then makes a new one at the same path, so the Host block still fits.
+accounts_regenerate_key() {
+  local key="$1" email="$2" label="$3"
+  fs_backup "$key"
+  fs_backup "${key}.pub"
+  run rm -f -- "$key" "${key}.pub"
+  ident_ensure_key "$key" "$email" "$label"
+}
+
+# accounts_drop_map_line <full>. Removes a profile's identity map line, so
+# the updated one can replace it rather than sit beside it.
+accounts_drop_map_line() {
+  local full="$1" content
+  fs_has_marker "$IDENTITIES_FILE" "${full}|" || return 0
+  content="$(awk -v p="${full}|" 'index($0, p) != 1' "$IDENTITIES_FILE")"
+  printf '%s\n' "$content" | fs_write "$IDENTITIES_FILE" 644
+}
+
 accounts_add_one() {
   local alias name username email host full label
+  ACCOUNTS_ACTION=""
+  accounts_ask_mode || return 1
 
   echo ""
   ui_rule
@@ -478,18 +607,44 @@ accounts_add_one() {
     return 0
   }
 
-  # An alias that already exists must not be silently overwritten. This
-  # module's contract is that it never damages what is already there.
-  if [ -f "$HOME/.gitconfig-${alias}" ] || ident_has_host_block "$full"; then
-    ui_warn "A profile called ${full} already exists."
-    ui_confirm "Continue and update it in place?" "n" || {
-      ui_skip "Left ${full} untouched."
-      return 0
-    }
-  fi
+  # An existing account is never changed without a choice. This module's
+  # contract is that it never damages what is already there.
+  while [ -f "$HOME/.gitconfig-${alias}" ] || ident_has_host_block "$full"; do
+    accounts_existing_choice "$full" || return 1
+    case "$ACCOUNTS_ACTION" in
+      keep)
+        ui_ask_valid "Another alias for the new account:" "" alias \
+          valid_alias "Lowercase letters, digits, dot, dash, underscore. It becomes a filename." || return 1
+        full="$(ident_full_alias "$host" "$alias")"
+        label="$(hostname 2>/dev/null || printf 'this machine') ${alias}"
+        ACCOUNTS_ACTION=""
+        ;;
+      update | replace) break ;;
+      *)
+        ui_skip "Left ${full} untouched."
+        return 0
+        ;;
+    esac
+  done
 
-  accounts_choose_key "$alias" "$email" || return 1
-  local key="$ACCOUNTS_KEY"
+  local key
+  case "$ACCOUNTS_ACTION" in
+    update)
+      key="$(ident_profile_key "$full")"
+      ACCOUNTS_KEY_ADOPTED=1
+      accounts_drop_map_line "$full"
+      ;;
+    replace)
+      key="$(ident_profile_key "$full")"
+      accounts_regenerate_key "$key" "$email" "$full" || return 1
+      ACCOUNTS_KEY_ADOPTED=0
+      accounts_drop_map_line "$full"
+      ;;
+    *)
+      accounts_choose_key "$alias" "$email" || return 1
+      key="$ACCOUNTS_KEY"
+      ;;
+  esac
 
   ident_write_ssh_block "$full" "$host" "$key"
   ident_add_to_agent "$key"

@@ -1,0 +1,212 @@
+#!/usr/bin/env bash
+# upgrade-ubuntu - download, install and repair the Ubuntu desktop package set, never snapd or Firefox.
+# With no mode it only shows what would happen.
+
+set -uo pipefail
+
+PIN_FILE=/etc/apt/preferences.d/no-snapd.pref
+OS_RELEASE="${UPGRADE_UBUNTU_OS_RELEASE:-/etc/os-release}"
+EXCLUDE=(snapd- firefox-)
+MINIMAL=0
+DO_DOWNLOAD=0
+DO_INSTALL=0
+DO_REPAIR=0
+DO_STATUS=0
+
+# Existing config files are always kept; the package's copy lands beside them as .dpkg-dist.
+KEEP_CONFIGS=(-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+
+# === Helpers
+
+usage() {
+  cat <<'USAGE'
+Usage: upgrade-ubuntu [mode] [options]
+
+With no mode: show what would be downloaded and installed. Nothing changes.
+
+Modes (run in this order when combined):
+  --download   apt update, block snapd for good, download the package set
+               without installing anything
+  --install    install what --download fetched (works offline). Keeps your
+               existing config files; new ones are saved as *.dpkg-dist
+  --repair     finish an interrupted install: dpkg --configure -a, then
+               apt-get -f install
+  --status     package counts by state, and anything not fully installed
+  --all        --download, --install, --repair, --status
+
+Options:
+  --minimal    skip recommended packages (no printing, ibus, error reporting)
+  -h, --help   show this help
+
+Do not run `dev-cleanup --system` between --download and --install:
+its apt-get clean deletes the downloaded files.
+USAGE
+}
+
+section() {
+  printf '\n\033[1m== %s\033[0m\n' "$1"
+}
+
+apt_args() {
+  local args=()
+  [ "$MINIMAL" -eq 1 ] && args+=(--no-install-recommends)
+  args+=("${PACKAGES[@]}" "${EXCLUDE[@]}")
+  printf '%s\n' "${args[@]}"
+}
+
+show_plan() {
+  local -a args
+  mapfile -t args < <(apt_args)
+  section "Plan (simulated, nothing changes)"
+  echo "  packages : ${PACKAGES[*]}"
+  echo "  excluded : snapd, firefox"
+  if [ "$MINIMAL" -eq 1 ]; then
+    echo "  extras   : skipped (--minimal)"
+  else
+    echo "  extras   : included (printing, ibus, error reporting)"
+  fi
+  apt-get -s install "${args[@]}" 2>&1 | grep -E 'newly installed|^E:' | sed 's/^/  /'
+  apt-get --print-uris -qq install "${args[@]}" 2>/dev/null |
+    grep "^'" |
+    awk '{s+=$3} END{printf "  still to download : %d files, %.0f MB (already downloaded files are not counted)\n", NR, s/1048576}'
+}
+
+show_status() {
+  local n s label broken leftovers
+  section "Package status"
+  dpkg -l | awk 'NR>5{print substr($1,1,2)}' | sort | uniq -c | while read -r n s; do
+    case "$s" in
+    ii) label="fully installed" ;;
+    iU) label="unpacked, not set up" ;;
+    iF) label="setup failed" ;;
+    iH | it | iW) label="interrupted or waiting on triggers" ;;
+    rc) label="removed, config left" ;;
+    ic) label="only config files present" ;;
+    *) label="other" ;;
+    esac
+    printf '  %6d  %s  %s\n' "$n" "$s" "$label"
+  done
+  broken=$(dpkg -l | awk 'NR>5 && $1!="ii" && $1!="rc" && $1!="ic"{print "  " $1 "  " $2}')
+  leftovers=$(dpkg -l | awk 'NR>5 && $1=="ic"{print $2}' | tr '\n' ' ')
+  [ -n "$leftovers" ] && echo "  config left by removed apps (harmless): $leftovers"
+  if [ -n "$broken" ]; then
+    echo "  not fully installed (first 20; run --repair):"
+    echo "$broken" | head -20
+  else
+    echo "  everything is fully installed"
+  fi
+  dpkg -l snapd 2>/dev/null | grep -q '^ii' && echo "  warning: snapd is installed"
+  if [ -f "$PIN_FILE" ]; then
+    echo "  snapd block: in place"
+  else
+    echo "  snapd block: missing (--download adds it)"
+  fi
+}
+
+# === Argument parsing
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+  --download) DO_DOWNLOAD=1 ;;
+  --install) DO_INSTALL=1 ;;
+  --repair) DO_REPAIR=1 ;;
+  --status) DO_STATUS=1 ;;
+  --all) DO_DOWNLOAD=1 DO_INSTALL=1 DO_REPAIR=1 DO_STATUS=1 ;;
+  --minimal) MINIMAL=1 ;;
+  -h | --help)
+    usage
+    exit 0
+    ;;
+  *)
+    echo "unknown option: $1" >&2
+    usage
+    exit 1
+    ;;
+  esac
+  shift
+done
+
+# === Release
+
+ID=""
+VERSION_ID=""
+# shellcheck disable=SC1090
+[ -r "$OS_RELEASE" ] && . "$OS_RELEASE"
+if [ "$ID" != "ubuntu" ]; then
+  echo "upgrade-ubuntu: this machine is not Ubuntu; nothing to do" >&2
+  exit 1
+fi
+
+# The HWE kernel track follows the release, so the package name is derived, not hardcoded.
+PACKAGES=(ubuntu-desktop-minimal "linux-generic-hwe-${VERSION_ID}")
+
+if [ $((DO_DOWNLOAD + DO_INSTALL + DO_REPAIR + DO_STATUS)) -eq 0 ]; then
+  show_plan
+  echo
+  echo "  pass --download, --install, --repair or --status to act (see --help)"
+  exit 0
+fi
+
+if [ $((DO_DOWNLOAD + DO_INSTALL + DO_REPAIR)) -gt 0 ] && ! sudo -v; then
+  echo "sudo failed; nothing changed" >&2
+  exit 1
+fi
+
+mapfile -t ARGS < <(apt_args)
+FAILED=0
+
+# === Download
+
+if [ "$DO_DOWNLOAD" -eq 1 ]; then
+  section "Download"
+  sudo apt-get update || FAILED=1
+  if [ ! -f "$PIN_FILE" ]; then
+    printf 'Package: snapd\nPin: release a=*\nPin-Priority: -10\n' | sudo tee "$PIN_FILE" >/dev/null &&
+      echo "  snapd blocked via $PIN_FILE"
+  fi
+  if [ "$FAILED" -eq 0 ]; then
+    show_plan
+    sudo apt-get install --download-only -y "${ARGS[@]}" || FAILED=1
+  fi
+  echo "  files are in /var/cache/apt/archives; do not run dev-cleanup --system before --install"
+fi
+
+# === Install
+
+if [ "$DO_INSTALL" -eq 1 ] && [ "$FAILED" -eq 0 ]; then
+  section "Install"
+  echo "  keep the machine plugged in and do not interrupt this"
+  # apt refuses any install while an earlier run left dependencies broken, even when the requested packages are already there.
+  if ! sudo apt-get check >/dev/null 2>&1; then
+    echo "  broken dependencies from an earlier run; fixing those first"
+    sudo apt-get -f install -y "${KEEP_CONFIGS[@]}" || FAILED=1
+  fi
+  if [ "$FAILED" -eq 0 ] && ! sudo apt-get install -y "${KEEP_CONFIGS[@]}" "${ARGS[@]}"; then
+    FAILED=1
+  fi
+  [ "$FAILED" -eq 1 ] && echo "  install stopped with an error; read it above, then run: upgrade-ubuntu --repair"
+fi
+
+# === Repair
+
+if [ "$DO_REPAIR" -eq 1 ]; then
+  section "Repair"
+  sudo dpkg --force-confdef --force-confold --configure -a || FAILED=1
+  sudo apt-get -f install -y "${KEEP_CONFIGS[@]}" || FAILED=1
+fi
+
+# === Status
+
+if [ "$DO_STATUS" -eq 1 ] || [ "$DO_INSTALL" -eq 1 ] || [ "$DO_REPAIR" -eq 1 ]; then
+  show_status
+  if [ "$DO_INSTALL" -eq 1 ] || [ "$DO_REPAIR" -eq 1 ]; then
+    new_conf=$(find /etc -name '*.dpkg-dist' -mmin -240 2>/dev/null)
+    [ -n "$new_conf" ] && {
+      echo "  package versions of config files kept beside yours (compare when convenient):"
+      echo "$new_conf" | sed 's/^/    /'
+    }
+    [ -f /var/run/reboot-required ] && echo "  reboot required once everything above is fully installed"
+  fi
+fi
+
+exit "$FAILED"

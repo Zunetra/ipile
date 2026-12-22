@@ -288,7 +288,7 @@ default, since other tools install into `~/.local/bin` too.
 
 ```sh
 brew install zunetra/tap/ipile                       # macOS and Linuxbrew
-sudo apt install ./ipile_1.0.2_all.deb               # from the release page
+sudo apt install ./ipile_1.0.3_all.deb               # from the release page
 ```
 
 A packaged ipile lives where only root or Homebrew can write, so its state,
@@ -438,7 +438,7 @@ command line flags on every run.
 
 ## The modules
 
-Sixteen, run in this order. Your shell and editor setup comes before the
+Seventeen, run in this order. Your shell and editor setup comes before the
 toolchains, so nvm and cargo write into a shell file that is already
 wired up. Dependencies come before dependents.
 
@@ -453,6 +453,7 @@ flowchart LR
     nd[node] --> pm[pkgmanagers]
     nd --> gd[guard]
     sy[system]
+    ub[ubuntu]
     ws[workspace]
     sh[shell]
     ed[editor]
@@ -466,6 +467,7 @@ An arrow points from a module to the ones that declare it in
 | Module         | What it changes                                                        |
 | -------------- | ---------------------------------------------------------------------- |
 | `system`       | System packages and build tools                                        |
+| `ubuntu`       | `upgrade-ubuntu`: repair or reinstall the desktop, never snapd/Firefox |
 | `git-install`  | Git itself                                                             |
 | `workspace`    | Your projects folder, created once; optional folder per git account    |
 | `config-files` | Your dotfiles from your own git repo, linked into place                |
@@ -1170,9 +1172,10 @@ ipile/
 │   │   ├── identity.sh        The four sources a git profile lives in
 │   │   ├── projects.sh        Where your projects live, asked once, shared
 │   │   └── registry.sh        Module ordering and MODULE_NEEDS resolution
-│   ├── modules/               Twelve modules, one contract
+│   ├── modules/               Seventeen modules, one contract
 │   ├── assets/                Config files, hooks, shell helpers, and the
-│   │                          standalone dev-guard / dev-cleanup binaries
+│   │                          standalone dev-guard, dev-cleanup and
+│   │                          upgrade-ubuntu binaries
 │   ├── manifest.sh            Every pinned version, in one place
 │   ├── doctor.sh              Verify everything, change nothing
 │   └── update.sh              Self update, checksum verified

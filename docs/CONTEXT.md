@@ -466,6 +466,46 @@ to running once and says so, rather than failing the module outright.
 
 ---
 
+## Ubuntu: a repair helper, never an automatic reinstall
+
+`lib/modules/ubuntu.sh` installs `lib/assets/bin/upgrade-ubuntu` the
+same way `cleanup` installs `dev-cleanup`, and only on Ubuntu:
+`ubuntu_is_target` needs `IPILE_PM=apt` and `ID=ubuntu` in
+`/etc/os-release`. Everywhere else `detect` and `verify` report it as
+done, so it is never offered there.
+
+**The module never downloads or reinstalls anything on its own.**
+Reinstalling the desktop set means a download of over a gigabyte and
+hundreds of packages, so `apply` installs the script, prints
+`upgrade-ubuntu --status` (read only), and leaves `--download` and
+`--install` to the user. The one thing it offers is `--repair`, and only
+when dpkg reports packages that are not fully set up, which is also what
+makes `detect` return partial.
+
+**`--yes` never repairs.** The same rule as `cleanup`'s delete step:
+`--yes` skips prompts about running a module, not about changing system
+packages.
+
+**The script is opinionated, and says so in `describe`.** snapd and
+Firefox are excluded from every install, `--download` pins snapd to a
+negative priority so nothing pulls it back later, and every install keeps
+the user's existing config files (`--force-confdef --force-confold`),
+saving the package's version beside them as `*.dpkg-dist`. The HWE
+kernel package name comes from `VERSION_ID`, so the same script works on
+the next LTS.
+
+**`--install` mends broken dependencies first.** apt refuses any install
+while an interrupted earlier run left dependencies broken, even when the
+requested packages are already present, so `--install` runs
+`apt-get -f install` first whenever `apt-get check` fails.
+
+`scripts/ubuntu-check.sh` runs both the script and the module against
+logging stand-ins for `sudo`, `apt-get` and `dpkg`, with
+`UPGRADE_UBUNTU_OS_RELEASE` pointing at a fake release file, so no check
+can touch the real system.
+
+---
+
 ## Not done
 
 - **Distribution.** Only the shell installer exists. npm, the Homebrew

@@ -26,9 +26,10 @@ TXT
 }
 
 # editor_nvim_version. The installed version, v0.12.6 style, or nothing.
+# Even --version makes nvim create its log file, which a dry run must not.
 editor_nvim_version() {
   command -v nvim >/dev/null 2>&1 || return 1
-  nvim --version 2>/dev/null | sed -n '1s/^NVIM \(v[0-9.]*\).*/\1/p'
+  NVIM_LOG_FILE=/dev/null nvim --version 2>/dev/null | sed -n '1s/^NVIM \(v[0-9.]*\).*/\1/p'
 }
 
 detect() {

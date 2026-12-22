@@ -111,6 +111,7 @@ CONFIG REPO
 
 MODULES
   system         System packages and build tools
+  ubuntu         Ubuntu desktop repair, never snapd or Firefox
   git-install    Git itself
   workspace      Your projects folder, created once and shared
   config-files   Shell, editor and tool configs from your own git repo
@@ -568,10 +569,17 @@ COMMAND="${1:-menu}"
 # rather than in update.sh because the updater that runs is the old
 # version's, and an old updater knows nothing about refreshing. This way
 # every upgrade path converges, including a forced reinstall.
+#
+# A dry run leaves it to the next real command. The flags are not parsed
+# yet at this point, so the arguments are checked directly.
+PREVIEW_ONLY=0
+case " ${COMMAND} $* " in
+  " plan "* | *" --dry-run "*) PREVIEW_ONLY=1 ;;
+esac
 case "$COMMAND" in
   version | --version | -v | help | --help | -h | uninstall) ;;
   *)
-    if [ "$IPILE_VERSION" != "dev" ] \
+    if [ "$PREVIEW_ONLY" -eq 0 ] && [ "$IPILE_VERSION" != "dev" ] \
       && [ "$(state_get helpers_version 2>/dev/null || true)" != "$IPILE_VERSION" ]; then
       os_detect >/dev/null 2>&1 || true
       helpers_refresh

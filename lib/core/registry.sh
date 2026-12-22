@@ -23,7 +23,7 @@
 # The canonical order. Dependencies run before dependents.
 # Your shell and editor setup lands before the toolchains, so nvm and
 # cargo write into a shell file that is already wired up.
-IPILE_MODULES="system git-install workspace config-files shell editor git-identity git-accounts git-hooks git-globals rust node pkgmanagers dotfiles guard cleanup"
+IPILE_MODULES="system ubuntu git-install workspace config-files shell editor git-identity git-accounts git-hooks git-globals rust node pkgmanagers dotfiles guard cleanup"
 
 # The user asked to stop. A distinct code rather than an exit, so core
 # never decides how the program ends: the runner propagates it and the

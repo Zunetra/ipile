@@ -94,6 +94,20 @@ bash "$CLEAN" --restore --yes >/dev/null 2>&1
 check "a plain store helper is moved under XDG" \
   test "$(git config --global credential.helper)" = "store --file $XDG_CONFIG_HOME/git/credentials"
 
+echo "--caches"
+mkdir -p "$HOME/.cache/node/corepack" "$HOME/.cache/typescript"
+printf 'x\n' >"$HOME/.cache/node/corepack/f"
+printf 'x\n' >"$HOME/.cache/typescript/f"
+# npm, pnpm and go can point at real caches through the environment, so stand-ins take their place.
+mkdir -p "${WORK}/stubs"
+for tool in npm pnpm go; do
+  printf '#!/bin/sh\nexit 0\n' >"${WORK}/stubs/${tool}"
+  chmod +x "${WORK}/stubs/${tool}"
+done
+env -u NPM_CONFIG_CACHE PATH="${WORK}/stubs:${PATH}" bash "$CLEAN" --caches --path "$P" --yes >"${WORK}/caches.out" 2>&1
+check "a tool cache is cleared" test ! -e "$HOME/.cache/typescript"
+check "corepack's pnpm and yarn are kept" test -f "$HOME/.cache/node/corepack/f"
+
 echo "--system, dry run only"
 bash "$CLEAN" --system >"${WORK}/system.out" 2>&1
 check "it names this machine's package cache cleaner" \

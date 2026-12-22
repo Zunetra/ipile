@@ -1,0 +1,16 @@
+{
+  // === Files
+  "files.exclude": { "var": true },
+
+  // === Search
+  "search.exclude": { "var": true },
+
+  // === Explorer: related files fold under their parent, collapsed until opened
+  "explorer.fileNesting.patterns": {
+    "installer.sh": "build-and-install.sh, *.tar.gz, SHA256SUMS"
+  },
+
+  // === Prettier (formats nothing until the repo has a .prettierrc)
+  "[javascript]": { "editor.defaultFormatter": "esbenp.prettier-vscode" },
+  "npm.packageManager": "pnpm"
+}

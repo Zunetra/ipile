@@ -19,6 +19,8 @@ DO_HOME=0
 DO_RESTORE=0
 ANY=0
 
+JOURNAL_MAX=500M
+
 PROJECTS="$HOME/Projects"
 
 # Paths never touched, matched as substrings against candidate dirs.
@@ -61,12 +63,14 @@ usage() {
 Usage: dev-cleanup [options]
 
 Categories (pick one or more, or --all):
-  --agents     AI agent session/history data (Claude, Cursor, Gemini, Copilot, Zed)
+  --agents     AI agent sessions, logs and caches (Claude, Cursor, Gemini, Copilot, Zed,
+               Kiro, Kilo Code, Cline, Roo, OpenCode, Codex, Qwen, Factory, Continue,
+               Goose, Windsurf), plus old Claude Code binaries other than the one in use
   --targets    Rust/Scarb target/ dirs under ~/Projects
   --modules    node_modules under ~/Projects
   --builds     JS/frontend build output under ~/Projects: dist, .next, .nuxt,
                .output, .turbo, coverage (never node_modules or source)
-  --caches     npm / pnpm / yarn / tool caches, plus each project's Nx cache
+  --caches     npm / pnpm / yarn / Go / tool caches, plus each project's Nx cache
                (.nx/cache, .nx/workspace-data) - never cargo or rustup
   --tmp        Stale .bash_history-*.tmp and .claude.json.tmp.* files
   --trash      Desktop trash (~/.local/share/Trash) older than the threshold
@@ -75,7 +79,10 @@ Categories (pick one or more, or --all):
 Opt-in only (need sudo and/or touch state outside $HOME, never in --all):
   --docker     Unused Docker images and build cache (never running
                containers or volumes - postgres/redis data is untouched)
-  --system     journalctl --vacuum-size and apt-get clean (sudo)
+  --system     Stop the Tracker indexer spam, empty syslog in place, delete
+               rotated syslog copies, trim the journal to 500M, clean the
+               package cache, remove disabled snap revisions (sudo).
+               --logs is an alias
   --home       Orphaned snap data anywhere under $HOME: snap/<name> dirs
                outside ~/snap, and ~/snap/<name> for uninstalled snaps
 
@@ -96,6 +103,7 @@ Examples:
   dev-cleanup --all                 # see what would be freed
   dev-cleanup --all --yes           # do it
   dev-cleanup --agents --days 60 --yes
+  dev-cleanup --system --yes
 USAGE
 }
 
@@ -125,7 +133,10 @@ dir_bytes() {
     echo 0
     return
   }
-  du -sb "$1" 2>/dev/null | cut -f1 || echo 0
+  # du exits non-zero on any unreadable subdir yet still prints a total, so pipefail must not append a second "0".
+  local b
+  b=$(du -sb "$1" 2>/dev/null | cut -f1 | head -1)
+  echo "${b:-0}"
 }
 
 section() {
@@ -242,7 +253,7 @@ while [ $# -gt 0 ]; do
     DO_DOCKER=1
     ANY=1
     ;;
-  --system)
+  --system | --logs)
     DO_SYSTEM=1
     ANY=1
     ;;
@@ -319,9 +330,47 @@ if [ "$DO_AGENTS" -eq 1 ]; then
     "$HOME/.gemini/tmp" "$HOME/.gemini/logs" "$HOME/.gemini/history" \
     "$HOME/.copilot/logs" "$HOME/.copilot/history-session-state" \
     "$HOME/.local/share/zed/conversations" "$HOME/.local/share/zed/logs" \
-    "$HOME/.claude-server-commander/logs"; do
+    "$HOME/.claude-server-commander/logs" \
+    "$HOME/.config/Kiro/logs" "$HOME/.config/Kiro/CachedData" "$HOME/.config/Kiro/Cache" \
+    "$HOME/.config/Kiro/CachedExtensionVSIXs" \
+    "$HOME/.config/Windsurf/logs" "$HOME/.config/Windsurf/CachedData" "$HOME/.codeium/windsurf/cascade" \
+    "$HOME/.local/share/opencode/storage" "$HOME/.local/share/opencode/log" \
+    "$HOME/.local/share/opencode/snapshot" "$HOME/.cache/opencode" \
+    "$HOME/.codex/sessions" "$HOME/.codex/log" \
+    "$HOME/.qwen/tmp" "$HOME/.qwen/logs" \
+    "$HOME/.factory/sessions" "$HOME/.factory/logs" \
+    "$HOME/.continue/sessions" "$HOME/.continue/logs" \
+    "$HOME/.local/share/goose/sessions"; do
     sweep_old "$p"
   done
+  # Cline-family extensions (Kilo Code, Cline, Roo Code) keep one folder per task in whichever VS Code fork hosts them.
+  for host in Code Cursor Kiro Windsurf VSCodium; do
+    for ext in kilocode.kilo-code saoudrizwan.claude-dev rooveterinaryinc.roo-cline; do
+      sweep_old "$HOME/.config/$host/User/globalStorage/$ext/tasks"
+    done
+  done
+
+  # Only the binary ~/.local/bin/claude points at is kept, and nothing is touched if that link is missing or points elsewhere.
+  CLAUDE_VERSIONS="$HOME/.local/share/claude/versions"
+  current=$(readlink -f "$HOME/.local/bin/claude" 2>/dev/null)
+  if [ -d "$CLAUDE_VERSIONS" ] && [ -n "$current" ] && [ -f "$current" ] &&
+    [ "$(dirname "$current")" = "$CLAUDE_VERSIONS" ]; then
+    vbytes=0
+    vcount=0
+    for f in "$CLAUDE_VERSIONS"/*; do
+      [ -f "$f" ] || continue
+      [ "$f" = "$current" ] && continue
+      sz=$(stat -c%s "$f" 2>/dev/null || echo 0)
+      if [ "$DRY_RUN" -eq 1 ] || rm -f -- "$f"; then
+        vbytes=$((vbytes + sz))
+        vcount=$((vcount + 1))
+      fi
+    done
+    if [ "$vcount" -gt 0 ]; then
+      printf '  %-8s %s (%d old versions; keeping %s)\n' "$(human "$vbytes")" "$CLAUDE_VERSIONS" "$vcount" "$(basename "$current")"
+      TOTAL_BYTES=$((TOTAL_BYTES + vbytes))
+    fi
+  fi
 fi
 
 # === Rust / Scarb build artifacts
@@ -390,10 +439,24 @@ if [ "$DO_CACHES" -eq 1 ]; then
     -type d \( -path '*/.nx/cache' -o -path '*/.nx/workspace-data' \) -print -prune 2>/dev/null)
 
   # Tool caches. Deliberately excludes ~/.cargo and ~/.rustup: Rust stays intact.
-  for c in BraveSoftware ms-playwright ms-playwright-go puppeteer aws yarn node \
+  for c in BraveSoftware ms-playwright ms-playwright-go puppeteer aws yarn \
     next-swc typescript google-chrome hardhat-nodejs pnpm; do
     drop_dir "$HOME/.cache/$c"
   done
+
+  # Go marks module files read-only, so rm fails; go clean is the supported way.
+  GO_BIN=$(command -v go 2>/dev/null || true)
+  [ -z "$GO_BIN" ] && [ -x "$HOME/.local/go/bin/go" ] && GO_BIN="$HOME/.local/go/bin/go"
+  if [ -n "$GO_BIN" ]; then
+    for kind in modcache cache; do
+      if [ "$kind" = modcache ]; then dir=$("$GO_BIN" env GOMODCACHE); else dir=$("$GO_BIN" env GOCACHE); fi
+      b=$(dir_bytes "$dir")
+      [ "${b:-0}" -eq 0 ] && continue
+      printf '  %-8s %s (go clean -%s)\n' "$(human "$b")" "$dir" "$kind"
+      TOTAL_BYTES=$((TOTAL_BYTES + b))
+      [ "$DRY_RUN" -eq 0 ] && "$GO_BIN" clean -"$kind" >/dev/null 2>&1
+    done
+  fi
 fi
 
 # === Stale temp files
@@ -480,39 +543,133 @@ fi
 
 # === System logs and package cache (sudo)
 
+journal_bytes() {
+  du -sbc /var/log/journal /run/log/journal 2>/dev/null | tail -1 | cut -f1
+}
+
 if [ "$DO_SYSTEM" -eq 1 ]; then
-  section "System journal and package cache (requires sudo)"
-  if command -v journalctl >/dev/null 2>&1; then
-    echo "  journalctl disk usage: $(journalctl --disk-usage 2>&1 | tail -1)"
-    if [ "$DRY_RUN" -eq 0 ]; then
-      sudo journalctl --vacuum-size=300M
-    else
-      echo "  would run: sudo journalctl --vacuum-size=300M"
-    fi
-  else
-    echo "  journalctl not found, skipping"
+  section "System: logs, package cache, snap revisions (requires sudo)"
+
+  SYSTEM_OK=1
+  # Ask for the password once, up front, so a wrong one skips the section cleanly.
+  if [ "$DRY_RUN" -eq 0 ] && ! sudo -v; then
+    echo "  sudo failed; system left untouched"
+    SYSTEM_OK=0
   fi
 
-  pm_clean=""
-  if command -v apt-get >/dev/null 2>&1; then
-    pm_clean="sudo apt-get clean"
-  elif command -v dnf >/dev/null 2>&1; then
-    pm_clean="sudo dnf clean all"
-  elif command -v pacman >/dev/null 2>&1; then
-    pm_clean="sudo pacman -Sc --noconfirm"
-  elif command -v zypper >/dev/null 2>&1; then
-    pm_clean="sudo zypper clean --all"
-  elif command -v apk >/dev/null 2>&1; then
-    pm_clean="sudo apk cache clean"
-  elif command -v brew >/dev/null 2>&1; then
-    pm_clean="brew cleanup"
-  fi
-  if [ -z "$pm_clean" ]; then
-    echo "  no supported package manager found, skipping"
-  elif [ "$DRY_RUN" -eq 0 ]; then
-    $pm_clean
-  else
-    echo "  would run: ${pm_clean}"
+  if [ "$SYSTEM_OK" -eq 1 ]; then
+    # The spam source goes first, otherwise syslog refills while we work.
+    # stdin from /dev/null so a confirmation prompt in a future Tracker can never hang the run.
+    if command -v tracker3 >/dev/null 2>&1; then
+      echo "  running: tracker3 reset -s (stops the indexer, wipes its search index; rebuilds on next login)"
+      if [ "$DRY_RUN" -eq 0 ]; then
+        tracker3 reset -s </dev/null || echo "  tracker3 reset failed; continuing"
+      fi
+    fi
+
+    # rm would free nothing while rsyslog holds the file open, so truncate instead.
+    if [ -f /var/log/syslog ]; then
+      before=$(stat -c%s /var/log/syslog 2>/dev/null || echo 0)
+      if [ "$DRY_RUN" -eq 1 ]; then
+        printf '  %-8s %s\n' "$(human "$before")" "/var/log/syslog (would be emptied in place)"
+        TOTAL_BYTES=$((TOTAL_BYTES + before))
+      elif sudo truncate -s 0 /var/log/syslog; then
+        after=$(stat -c%s /var/log/syslog 2>/dev/null || echo 0)
+        freed=$((before > after ? before - after : 0))
+        printf '  %-8s %s\n' "$(human "$freed")" "/var/log/syslog (emptied in place)"
+        TOTAL_BYTES=$((TOTAL_BYTES + freed))
+      else
+        echo "  could not empty /var/log/syslog"
+      fi
+    fi
+
+    # Rotated copies (syslog.1, syslog.2.gz, ...) are closed files, so plain deletion frees them.
+    rot_bytes=0
+    rot_count=0
+    while IFS= read -r -d '' f; do
+      sz=$(stat -c%s "$f" 2>/dev/null || echo 0)
+      if [ "$DRY_RUN" -eq 1 ] || sudo rm -f -- "$f"; then
+        rot_bytes=$((rot_bytes + sz))
+        rot_count=$((rot_count + 1))
+      fi
+    done < <(find /var/log -maxdepth 1 -type f -name 'syslog.[0-9]*' -print0 2>/dev/null)
+    if [ "$rot_count" -gt 0 ]; then
+      printf '  %-8s %s\n' "$(human "$rot_bytes")" "/var/log/syslog.* ($rot_count rotated copies)"
+      TOTAL_BYTES=$((TOTAL_BYTES + rot_bytes))
+    fi
+
+    # Vacuum only drops archived journal files, so the real gain is measured, not predicted.
+    if command -v journalctl >/dev/null 2>&1; then
+      jb=$(journal_bytes)
+      if [ "$DRY_RUN" -eq 1 ]; then
+        printf '  %-8s %s\n' "$(human "${jb:-0}")" "journal now (vacuum to $JOURNAL_MAX; real gain shown with --yes)"
+      else
+        sudo journalctl --vacuum-size="$JOURNAL_MAX" >/dev/null 2>&1 || echo "  journal vacuum failed"
+        ja=$(journal_bytes)
+        jfreed=$((${jb:-0} > ${ja:-0} ? ${jb:-0} - ${ja:-0} : 0))
+        printf '  %-8s %s\n' "$(human "$jfreed")" "journal vacuumed ($(human "${jb:-0}") -> $(human "${ja:-0}"), cap $JOURNAL_MAX)"
+        TOTAL_BYTES=$((TOTAL_BYTES + jfreed))
+      fi
+    fi
+
+    # apt's cache is measured; the other managers only report the command they ran.
+    if command -v apt-get >/dev/null 2>&1; then
+      ab=$(dir_bytes /var/cache/apt)
+      if [ "$DRY_RUN" -eq 1 ]; then
+        printf '  %-8s %s\n' "$(human "${ab:-0}")" "/var/cache/apt (would run: sudo apt-get clean)"
+        TOTAL_BYTES=$((TOTAL_BYTES + ${ab:-0}))
+      elif sudo apt-get clean; then
+        aa=$(dir_bytes /var/cache/apt)
+        afreed=$((${ab:-0} > ${aa:-0} ? ${ab:-0} - ${aa:-0} : 0))
+        printf '  %-8s %s\n' "$(human "$afreed")" "/var/cache/apt (apt-get clean)"
+        TOTAL_BYTES=$((TOTAL_BYTES + afreed))
+      else
+        echo "  apt-get clean failed"
+      fi
+    else
+      pm_clean=""
+      if command -v dnf >/dev/null 2>&1; then
+        pm_clean="sudo dnf clean all"
+      elif command -v pacman >/dev/null 2>&1; then
+        pm_clean="sudo pacman -Sc --noconfirm"
+      elif command -v zypper >/dev/null 2>&1; then
+        pm_clean="sudo zypper clean --all"
+      elif command -v apk >/dev/null 2>&1; then
+        pm_clean="sudo apk cache clean"
+      elif command -v brew >/dev/null 2>&1; then
+        pm_clean="brew cleanup"
+      fi
+      if [ -z "$pm_clean" ]; then
+        echo "  no supported package manager found, skipping"
+      elif [ "$DRY_RUN" -eq 0 ]; then
+        $pm_clean
+      else
+        echo "  would run: ${pm_clean}"
+      fi
+    fi
+
+    # Snap keeps superseded revisions around as "disabled"; they serve nothing.
+    if command -v snap >/dev/null 2>&1; then
+      sbytes=0
+      sfound=0
+      while read -r name rev; do
+        [ -n "$name" ] || continue
+        sfound=$((sfound + 1))
+        snapfile="/var/lib/snapd/snaps/${name}_${rev}.snap"
+        sz=$(stat -c%s "$snapfile" 2>/dev/null || echo 0)
+        if [ "$DRY_RUN" -eq 1 ]; then
+          printf '  %-8s %s\n' "$(human "$sz")" "snap $name rev $rev (disabled)"
+        elif sudo snap remove "$name" --revision="$rev" >/dev/null 2>&1 && [ ! -e "$snapfile" ]; then
+          printf '  %-8s %s\n' "$(human "$sz")" "snap $name rev $rev (removed)"
+        else
+          printf '  %-8s %s\n' "failed" "snap $name rev $rev (run: sudo snap remove $name --revision=$rev)"
+          continue
+        fi
+        sbytes=$((sbytes + sz))
+      done < <(snap list --all 2>/dev/null | awk 'NR>1 && /disabled/{print $1, $3}')
+      [ "$sfound" -eq 0 ] && echo "  no disabled snap revisions"
+      TOTAL_BYTES=$((TOTAL_BYTES + sbytes))
+    fi
   fi
 fi
 

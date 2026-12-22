@@ -129,6 +129,29 @@ legacy_rc
 helpers_remove "$RC" >/dev/null 2>&1
 check "removal also retires untouched old copies" test "$(helpers_status "$RC")" = "missing"
 
+echo "A dry run right after an upgrade"
+APP="${WORK}/app"
+mkdir -p "$APP"
+cp -R "${ROOT}/bin" "${ROOT}/lib" "$APP/"
+printf 'v9.9.9\n' >"${APP}/VERSION"
+rm -rf "$HOME"
+mkdir -p "$HOME"
+legacy_rc
+app_ipile() {
+  IPILE_VAR="${WORK}/app-var" IPILE_BASE_URL="file://${WORK}/no-release" bash "${APP}/bin/ipile" "$@" </dev/null
+}
+home_snapshot() { (cd "$HOME" && find . | sort && find . -type f -exec cksum {} + | sort); }
+home_before="$(home_snapshot)"
+for args in "run --dry-run --yes" "plan --yes" "--dry-run --yes"; do
+  # shellcheck disable=SC2086
+  app_ipile $args >"${WORK}/dry.out" 2>&1
+  check "ipile ${args}: writes no state" test ! -e "${WORK}/app-var"
+  check "ipile ${args}: leaves the home folder as it was" test "$(home_snapshot)" = "$home_before"
+done
+app_ipile status >/dev/null 2>&1
+check "the next real command refreshes the helpers" test "$(helpers_status "$RC")" = "current"
+check "and remembers the version" grep -qxF 'helpers_version=v9.9.9' "${WORK}/app-var/state"
+
 echo ""
 if [ "$FAILS" -gt 0 ]; then
   echo "helpers: ${FAILS} check(s) failed"
